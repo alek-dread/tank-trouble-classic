@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Open-source TypeScript and Canvas 2D reimplementation of classic top-down ricochet tank maze combat for 1 to 3 local players." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none';" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffffff'/%3E%3Crect x='4' y='7' width='18' height='4' fill='%23333333'/%3E%3Crect x='4' y='21' width='18' height='4' fill='%23333333'/%3E%3Crect x='5' y='10' width='16' height='12' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3Crect x='15' y='14' width='13' height='4' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3Ccircle cx='13' cy='16' r='5' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3C/svg%3E" />
+  <title>Tank Trouble Classic</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app">
+    <main id="stage">
+      <canvas id="game-canvas" aria-label="Tank Trouble Classic Arena"></canvas>
+
+      <!-- Top-right minimalist in-game toolbar -->
+      <div id="top-toolbar" hidden>
+        <button id="btn-mute" class="icon-btn" type="button" title="Toggle Sound" aria-label="Mute Sound">
+          <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          <svg id="icon-sound-off" hidden viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+        </button>
+        <button id="btn-settings" class="icon-btn" type="button" title="Options &amp; Weapons" aria-label="Options">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc)" aria-label="Pause">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>
+        </button>
+        <button id="btn-home" class="icon-btn" type="button" title="Main Menu" aria-label="Main Menu">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        </button>
+      </div>
+
+      <!-- Main Menu Overlay -->
+      <section id="menu-overlay" aria-label="Main Menu">
+        <div class="menu-panel">
+          <header class="title-block">
+            <h1 class="game-title">
+              <span class="title-tank">TANK</span>
+              <span class="title-trouble">TROUBLE</span>
+            </h1>
+            <p class="game-subtitle">OPEN-SOURCE CLASSIC EDITION</p>
+          </header>
+
+          <div class="mode-buttons">
+            <button id="btn-mode-1p" class="mode-btn mode-1p" type="button">
+              <div class="mode-previews">
+                <canvas id="prev-1p-a" width="52" height="38"></canvas>
+                <span class="vs-tag">VS</span>
+                <canvas id="prev-1p-b" width="52" height="38"></canvas>
+              </div>
+              <span class="mode-label">1 PLAYER</span>
+              <span class="mode-sub">vs. Laika</span>
+            </button>
+
+            <button id="btn-mode-2p" class="mode-btn mode-2p" type="button">
+              <div class="mode-previews">
+                <canvas id="prev-2p-a" width="52" height="38"></canvas>
+                <span class="vs-tag">VS</span>
+                <canvas id="prev-2p-b" width="52" height="38"></canvas>
+              </div>
+              <span class="mode-label">2 PLAYERS</span>
+              <span class="mode-sub">Local Keyboard</span>
+            </button>
+
+            <button id="btn-mode-3p" class="mode-btn mode-3p" type="button">
+              <div class="mode-previews">
+                <canvas id="prev-3p-a" width="44" height="34"></canvas>
+                <canvas id="prev-3p-b" width="44" height="34"></canvas>
+                <canvas id="prev-3p-c" width="44" height="34"></canvas>
+              </div>
+              <span class="mode-label">3 PLAYERS</span>
+              <span class="mode-sub">Keyboard + Mouse</span>
+            </button>
+          </div>
+
+          <div class="menu-controls-summary">
+            <div class="ctrl-item">
+              <span class="dot dot-red"></span>
+              <strong>P1:</strong> Arrows + <kbd>M</kbd>
+            </div>
+            <div class="ctrl-item">
+              <span class="dot dot-green"></span>
+              <strong>P2:</strong> <kbd>E</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd> + <kbd>Q</kbd>
+            </div>
+            <div class="ctrl-item">
+              <span class="dot dot-blue"></span>
+              <strong>P3:</strong> Mouse + Click
+            </div>
+          </div>
+
+          <div class="menu-footer">
+            <button id="btn-menu-settings" class="secondary-btn" type="button">⚙ Weapons &amp; Options</button>
+          </div>
+
+          <p class="menu-disclaimer">
+            Independent GPLv3 open-source reimplementation — not affiliated with Subterranean Software / TankTrouble.com.
+          </p>
+        </div>
+      </section>
+
+      <!-- Pause Overlay -->
+      <section id="pause-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+        <div class="modal-card pause-card">
+          <h2 id="pause-title">PAUSED</h2>
+          <div class="pause-actions">
+            <button id="btn-resume" class="primary-btn" type="button">Resume</button>
+            <button id="btn-pause-settings" class="secondary-btn" type="button">Weapons &amp; Options</button>
+            <button id="btn-reset-scores" class="secondary-btn" type="button">Reset Scores</button>
+            <button id="btn-pause-menu" class="secondary-btn" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings & Weapons Modal -->
+      <section id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+        <div class="modal-card settings-card">
+          <div class="modal-header">
+            <h2 id="settings-title">WEAPONS &amp; OPTIONS</h2>
+            <button id="btn-settings-close" class="close-btn" type="button" aria-label="Close">✕</button>
+          </div>
+
+          <div class="settings-section">
+            <h3>Power-Up Weapons</h3>
+            <div id="weapon-toggles" class="weapon-grid"></div>
+          </div>
+
+          <div class="settings-section settings-row-group">
+            <label class="toggle-row">
+              <input id="opt-laika-laser" type="checkbox" />
+              <span><strong>Classic Laika Mode:</strong> Laser only in 1-Player matches</span>
+            </label>
+            <label class="toggle-row">
+              <input id="opt-p3-mouse" type="checkbox" />
+              <span><strong>Player 3 Mouse Steering:</strong> Uncheck for Numpad (8/4/5/6 + 0)</span>
+            </label>
+            <label class="volume-row">
+              <span><strong>Sound Volume</strong></span>
+              <input id="opt-volume" type="range" min="0" max="100" value="75" />
+            </label>
+          </div>
+
+          <div class="settings-section">
+            <div class="section-head">
+              <h3>Keyboard Controls</h3>
+              <button id="btn-reset-keys" class="link-btn" type="button">Reset Defaults</button>
+            </div>
+            <div class="rebind-table">
+              <div class="rebind-col">
+                <div class="rebind-title"><span class="dot dot-red"></span> Player 1</div>
+                <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p1:up">↑</button></div>
+                <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p1:down">↓</button></div>
+                <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p1:left">←</button></div>
+                <div class="rebind-row"><span>Turn Right</span><button type="button" class="key-btn" data-rebind="p1:right">→</button></div>
+                <div class="rebind-row"><span>Fire</span><button type="button" class="key-btn" data-rebind="p1:fire">M</button></div>
+              </div>
+              <div class="rebind-col">
+                <div class="rebind-title"><span class="dot dot-green"></span> Player 2</div>
+                <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p2:up">E</button></div>
+                <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p2:down">D</button></div>
+                <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p2:left">S</button></div>
+                <div class="rebind-row"><span>Turn Right</span><button type="button" class="key-btn" data-rebind="p2:right">F</button></div>
+                <div class="rebind-row"><span>Fire</span><button type="button" class="key-btn" data-rebind="p2:fire">Q</button></div>
+              </div>
+            </div>
+            <p id="rebind-status" class="rebind-status" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Scorebar -->
+    <footer id="hud-bar" hidden>
+      <div id="score-cards" class="score-cards"></div>
+    </footer>
+  </div>
+
+  <script defer src="./dist/game.js"></script>
+</body>
+</html>

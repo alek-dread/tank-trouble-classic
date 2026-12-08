@@ -1,0 +1,19 @@
+{
+  "name": "tank-trouble-classic",
+  "version": "1.0.0",
+  "description": "Open-source TypeScript & Canvas 2D reimplementation of the original Tank Trouble Classic Flash game, targeting Firefox and Gecko.",
+  "license": "GPL-3.0-or-later",
+  "private": false,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && esbuild src/main.ts --bundle --format=iife --target=es2022 --outfile=dist/game.js --sourcemap",
+    "build:prod": "tsc --noEmit && esbuild src/main.ts --bundle --format=iife --target=es2022 --minify --outfile=dist/game.js",
+    "test": "tsc --noEmit && esbuild tests/simulation.test.ts --bundle --platform=node --format=esm --target=node22 --outfile=tests/.tmp-test.mjs && node --test tests/.tmp-test.mjs && rm -f tests/.tmp-test.mjs",
+    "watch": "esbuild src/main.ts --bundle --format=iife --target=es2022 --outfile=dist/game.js --sourcemap --watch",
+    "serve": "python3 -m http.server 8080"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}
