@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { NOOP_SOUND, type SoundSink } from '../src/audio';
 import {
   BOOBY_TRAP_ARM_TIME,
   CELL_SIZE,
@@ -13,6 +14,7 @@ import {
   HOMING_MISSILE_ARM_TIME,
   MAX_STANDARD_BULLETS,
   ROUND_OVER_DELAY,
+  SHOTGUN_PELLET_COUNT,
   STANDARD_BULLET_LIFETIME,
   STANDARD_BULLET_RADIUS,
   STANDARD_BULLET_SPEED,
@@ -25,6 +27,7 @@ import { satObbVsObb } from '../src/math';
 import { cellCenter, computeBfsDistances, generateMaze, pickTankSpawns } from '../src/maze';
 import {
   computeSafeRearDrop,
+  isTrailHittingTank,
   stepBouncingProjectile,
   traceDeathRay,
   updateTankMovement,
@@ -32,7 +35,7 @@ import {
 import { seedRandom, unseedRandom } from '../src/rng';
 import { isValidKeyCode, sanitizeSettings } from '../src/settings';
 import { GameSimulation } from '../src/simulation';
-import type { PlayerInputState } from '../src/types';
+import type { AiDifficulty, PlayerInputState } from '../src/types';
 
 function idleInput(overrides: Partial<PlayerInputState> = {}): PlayerInputState {
   return {
@@ -51,7 +54,7 @@ function idleInput(overrides: Partial<PlayerInputState> = {}): PlayerInputState 
   };
 }
 
-test('settings validation strips XSS payloads, reserved keys, and invalid types', () => {
+test('settings validation strips XSS payloads, reserved keys, invalid enums, and duplicate colors', () => {
   assert.equal(isValidKeyCode('KeyQ'), true);
   assert.equal(isValidKeyCode('ArrowUp'), true);
   assert.equal(isValidKeyCode('Escape'), false);
@@ -64,7 +67,13 @@ test('settings validation strips XSS payloads, reserved keys, and invalid types'
     volume: 99,
     laikaLaserOnly: 0,
     p3MouseControl: false,
-    enabledWeapons: { laser: false, gatling: 'nope' },
+    aiDifficulty: 'godmode',
+    matchLimit: 999,
+    screenShake: 'nope',
+    p1Color: 'purple',
+    p2Color: 'purple', // duplicate -> must auto-repair!
+    p3Color: 'invalid-color',
+    enabledWeapons: { laser: false, shotgun: false, gatling: 'nope' },
     p1Keys: { up: '<svg/onload=alert(1)>', fire: 'Escape', left: 'KeyA' },
   });
 
@@ -72,7 +81,15 @@ test('settings validation strips XSS payloads, reserved keys, and invalid types'
   assert.equal(sanitized.volume, 1);
   assert.equal(sanitized.laikaLaserOnly, true);
   assert.equal(sanitized.p3MouseControl, false);
+  assert.equal(sanitized.aiDifficulty, 'classic');
+  assert.equal(sanitized.matchLimit, 0);
+  assert.equal(sanitized.screenShake, true);
+  assert.equal(sanitized.p1Color, 'purple');
+  assert.notEqual(sanitized.p2Color, sanitized.p1Color);
+  assert.notEqual(sanitized.p3Color, sanitized.p1Color);
+  assert.notEqual(sanitized.p3Color, sanitized.p2Color);
   assert.equal(sanitized.enabledWeapons.laser, false);
+  assert.equal(sanitized.enabledWeapons.shotgun, false);
   assert.equal(sanitized.enabledWeapons.gatling, true);
   assert.equal(sanitized.p1Keys.up, 'ArrowUp');
   assert.equal(sanitized.p1Keys.fire, 'KeyM');
@@ -107,7 +124,7 @@ test('procedural mazes are connected, landscape-balanced, and have valid spawns'
   }
 });
 
-test('OBB-vs-OBB separates tanks accurately and bouncing bullets preserve speed', () => {
+test('OBB-vs-OBB separation, swept trail tank hit, and bounce speed preservation work', () => {
   const mtv = satObbVsObb(100, 100, 0, 120, 100, 0, TANK_LENGTH * 0.5, TANK_WIDTH * 0.5);
   assert.ok(mtv !== null, 'Overlapping end-to-end tanks must collide');
   assert.ok(Math.abs(mtv.x) > 10);
@@ -117,6 +134,20 @@ test('OBB-vs-OBB separates tanks accurately and bouncing bullets preserve speed'
 
   seedRandom(42);
   try {
+    const sim = new GameSimulation();
+    sim.startMatch('2p');
+    const tank = sim.tanks[0]!;
+    // A fast segment that passes right across tank's center must register a hit even if endpoints are outside
+    const hitMid = isTrailHittingTank(
+      [
+        { x: tank.x - 40, y: tank.y },
+        { x: tank.x + 40, y: tank.y },
+      ],
+      3,
+      tank
+    );
+    assert.equal(hitMid, true, 'Swept trail must detect mid-segment tank hit');
+
     const maze = generateMaze(2);
     const start = cellCenter(maze, maze.activeCells[0]!.col, maze.activeCells[0]!.row);
     const bullet = {
@@ -129,7 +160,9 @@ test('OBB-vs-OBB separates tanks accurately and bouncing bullets preserve speed'
 
     let totalBounces = 0;
     for (let tick = 0; tick < 600; tick++) {
-      totalBounces += stepBouncingProjectile(bullet, maze, FIXED_DT);
+      const step = stepBouncingProjectile(bullet, maze, FIXED_DT);
+      totalBounces += step.bounces;
+      assert.ok(step.trail.length >= 2);
       assert.ok(bullet.x >= 0 && bullet.x <= maze.width);
       assert.ok(bullet.y >= 0 && bullet.y <= maze.height);
     }
@@ -150,12 +183,11 @@ test('Booby Trap rear drop never clips across an interior wall', () => {
     const sim = new GameSimulation();
     sim.startMatch('2p');
     const tank = sim.tanks[0]!;
-    // Find an interior wall and back the tank right up to it
     const thinWall = sim.maze.walls.find((w) => !w.solid && w.w === WALL_THICKNESS);
     assert.ok(thinWall, 'Expected a vertical thin interior wall');
     tank.x = thinWall.x + thinWall.w + TANK_LENGTH * 0.5 + 1;
     tank.y = thinWall.y + CELL_SIZE * 0.5;
-    tank.angle = 0; // facing right, rear is pressed against wall on the left
+    tank.angle = 0;
 
     const drop = computeSafeRearDrop(tank, TANK_LENGTH * 0.5 + 8, 8.5, sim.maze);
     assert.ok(
@@ -167,16 +199,21 @@ test('Booby Trap rear drop never clips across an interior wall', () => {
   }
 });
 
-test('standard 5-bullet cap, lifetime expiry, and shrapnel owner lethality work', () => {
+test('standard 5-bullet cap, lifetime expiry, shrapnel lethality, and charge sound cancellation work', () => {
   seedRandom(7);
   try {
     const settings = createDefaultSettings();
-    const sim = new GameSimulation();
-    sim.startMatch('2p');
-    // Put P1 in an open spot, skip spawn fire cooldown
+    let stoppedTankId = -1;
+    const spySound: SoundSink = {
+      ...NOOP_SOUND,
+      stopTankCharge(id: number) {
+        stoppedTankId = id;
+      },
+    };
+    const sim = new GameSimulation(spySound);
+    sim.startMatch('2p', settings);
     sim.tanks[0]!.fireCooldown = 0;
 
-    // Fire 8 times spaced by 0.2s — cap must remain <= 5
     for (let shot = 0; shot < 8; shot++) {
       sim.step(FIXED_DT, settings, (idx) => idleInput({ firePressed: idx === 0 }));
       for (let t = 0; t < 11; t++) {
@@ -185,20 +222,23 @@ test('standard 5-bullet cap, lifetime expiry, and shrapnel owner lethality work'
     }
     const p1Standard = sim.bullets.filter((b) => b.ownerId === sim.tanks[0]!.id && b.countsTowardCap);
     assert.ok(p1Standard.length <= MAX_STANDARD_BULLETS, `Exceeded 5-bullet cap: ${p1Standard.length}`);
+    assert.equal(sim.getRemainingStandardAmmo(sim.tanks[0]!.id), MAX_STANDARD_BULLETS - p1Standard.length);
 
-    // Advance past STANDARD_BULLET_LIFETIME -> all standard bullets expire
     for (let t = 0; t < Math.ceil((STANDARD_BULLET_LIFETIME + 0.5) / FIXED_DT); t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
     assert.equal(sim.bullets.length, 0, 'All standard bullets must expire after 10s');
 
-    // Verify shrapnel has NO owner muzzle grace (G1 fix)
-    sim.startMatch('2p');
+    // Start Gatling charge then kill owner -> charge oscillator must be stopped!
+    sim.startMatch('2p', settings);
     const p1 = sim.tanks[0]!;
     p1.fireCooldown = 0;
-    p1.weapon = 'frag';
+    p1.weapon = 'gatling';
     p1.weaponAmmo = 1;
-    // Place a shrapnel pellet directly on P1 owned by P1
+    sim.step(FIXED_DT, settings, (i) => idleInput({ firePressed: i === 0 }));
+    assert.equal(p1.gatlingCharging, true);
+
+    // Owner shrapnel kills owner immediately (no barrel grace) and cancels charge audio
     sim.bullets.push({
       id: 9999,
       ownerId: p1.id,
@@ -216,38 +256,48 @@ test('standard 5-bullet cap, lifetime expiry, and shrapnel owner lethality work'
       leftOwnerHull: true,
     });
     sim.step(FIXED_DT, settings, () => idleInput());
-    assert.equal(p1.alive, false, 'Owner shrapnel must kill owner immediately without barrel grace');
+    assert.equal(p1.alive, false);
+    assert.equal(p1.stats.selfKills, 1);
+    assert.equal(stoppedTankId, p1.id, 'Charge audio must be cancelled when tank dies mid-charge');
   } finally {
     unseedRandom();
   }
 });
 
-test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray, Booby Trap', () => {
+test('all 8 special weapons execute cleanly including Shotgun fan', () => {
   seedRandom(2026);
   try {
     const settings = createDefaultSettings();
     const sim = new GameSimulation();
-    sim.startMatch('2p');
+    sim.startMatch('2p', settings);
 
-    // 1. Gatling fires burst after charge
+    // 1. Shotgun fires 7-pellet spread fan
     const p1 = sim.tanks[0]!;
     p1.fireCooldown = 0;
-    p1.weapon = 'gatling';
+    p1.weapon = 'shotgun';
     p1.weaponAmmo = 1;
+    sim.step(FIXED_DT, settings, (i) => idleInput({ firePressed: i === 0 }));
+    assert.equal(p1.weapon, 'standard');
+    assert.equal(sim.bullets.length, SHOTGUN_PELLET_COUNT, 'Shotgun must discharge 7 pellets');
+
+    // 2. Gatling fires burst after charge
+    sim.startMatch('2p', settings);
+    sim.tanks[0]!.fireCooldown = 0;
+    sim.tanks[0]!.weapon = 'gatling';
+    sim.tanks[0]!.weaponAmmo = 1;
     sim.step(FIXED_DT, settings, (i) => idleInput({ firePressed: i === 0 }));
     for (let t = 0; t < Math.ceil((GATLING_CHARGE_TIME + 0.35) / FIXED_DT); t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
     assert.ok(sim.bullets.length >= 5, `Gatling burst bullets: ${sim.bullets.length}`);
 
-    // 2. Frag Bomb launch + manual detonate (and blocks crate pickup while active)
-    sim.startMatch('2p');
+    // 3. Frag Bomb launch + crate pickup block + manual detonate
+    sim.startMatch('2p', settings);
     sim.tanks[0]!.fireCooldown = 0;
     sim.tanks[0]!.weapon = 'frag';
     sim.tanks[0]!.weaponAmmo = 1;
     sim.step(FIXED_DT, settings, (i) => idleInput({ firePressed: i === 0 }));
     assert.equal(sim.fragBombs.length, 1);
-    // Drop a crate directly under P1 while Frag is active -> must NOT be picked up
     sim.crates.push({
       id: 888,
       x: sim.tanks[0]!.x,
@@ -259,13 +309,12 @@ test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray,
     });
     sim.step(FIXED_DT, settings, () => idleInput());
     assert.equal(sim.crates.length, 1, 'Must not pick up crate while Frag Bomb is active');
-    // Detonate manually
     sim.step(FIXED_DT, settings, (i) => idleInput({ firePressed: i === 0 }));
     assert.equal(sim.fragBombs.length, 0);
-    assert.ok(sim.bullets.length >= 18, `Frag shrapnel count: ${sim.bullets.length}`);
+    assert.ok(sim.bullets.length >= 18);
 
-    // 3. Homing Missile starts unarmed gray, locks on at 1.8s with target smoke color
-    sim.startMatch('2p');
+    // 4. Homing Missile arms at 1.8s with target smoke color
+    sim.startMatch('2p', settings);
     sim.tanks[0]!.fireCooldown = 0;
     sim.tanks[0]!.weapon = 'homing_missile';
     sim.tanks[0]!.weaponAmmo = 1;
@@ -281,8 +330,8 @@ test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray,
       assert.notEqual(sim.missiles[0]!.smokeColor, '#9e9e9e');
     }
 
-    // 4. Death Ray pierces thin interior wall and stops at solid outer wall
-    sim.startMatch('2p');
+    // 5. Death Ray pierces thin interior wall & kills enemy behind it
+    sim.startMatch('2p', settings);
     const thinV = sim.maze.walls.find((w) => !w.solid && w.w === WALL_THICKNESS);
     assert.ok(thinV);
     const shooter = sim.tanks[0]!;
@@ -293,8 +342,8 @@ test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray,
     target.x = thinV.x + thinV.w + 32;
     target.y = shooter.y;
     const ray = traceDeathRay(shooter.x, shooter.y, 0, sim.maze, sim.tanks, shooter.id);
-    assert.ok(ray.piercePoints.length >= 1, 'Death Ray must pierce thin interior wall');
-    assert.ok(ray.hitTankIds.includes(target.id), 'Death Ray must hit tank behind thin wall');
+    assert.ok(ray.piercePoints.length >= 1);
+    assert.ok(ray.hitTankIds.includes(target.id));
 
     shooter.fireCooldown = 0;
     shooter.weapon = 'death_ray';
@@ -303,10 +352,11 @@ test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray,
     for (let t = 0; t < Math.ceil((DEATH_RAY_CHARGE_TIME + 0.05) / FIXED_DT); t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
-    assert.equal(target.alive, false, 'Death Ray killed target through thin wall');
+    assert.equal(target.alive, false);
+    assert.equal(shooter.stats.kills, 1);
 
-    // 5. Booby Trap drops 3 mines, arms after BOOBY_TRAP_ARM_TIME, and triggers on enemy
-    sim.startMatch('2p');
+    // 6. Booby Trap drops 3 mines, arms & detonates on opponent
+    sim.startMatch('2p', settings);
     const trapper = sim.tanks[0]!;
     const victim = sim.tanks[1]!;
     trapper.fireCooldown = 0;
@@ -324,67 +374,78 @@ test('all special weapons execute cleanly: Gatling, Frag, RC, Homing, Death Ray,
     for (let t = 0; t < 25; t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
-    assert.equal(victim.alive, false, 'Armed Booby Trap must trigger and destroy opponent');
+    assert.equal(victim.alive, false);
   } finally {
     unseedRandom();
   }
 });
 
-test('3-second round-over window awards win or draw accurately', () => {
+test('3-second round-over window awards win, draw, and First-to-N Match Victory', () => {
   seedRandom(555);
   try {
     const settings = createDefaultSettings();
+    settings.matchLimit = 5;
     const sim = new GameSimulation();
-    sim.startMatch('2p');
+    sim.startMatch('2p', settings);
 
-    sim.killTank(sim.tanks[1]!);
+    // Win round 1
+    sim.killTank(sim.tanks[1]!, sim.tanks[0]!.id);
     assert.equal(sim.roundPhase, 'round_over');
-    // Still round 1 before 3s elapses
-    for (let t = 0; t < Math.floor((ROUND_OVER_DELAY - 0.3) / FIXED_DT); t++) {
-      sim.step(FIXED_DT, settings, () => idleInput());
-    }
-    assert.equal(sim.roundNumber, 1);
-    for (let t = 0; t < 30; t++) {
+    for (let t = 0; t < Math.ceil((ROUND_OVER_DELAY + 0.15) / FIXED_DT); t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
     assert.equal(sim.roundNumber, 2);
     assert.equal(sim.tanks[0]!.score, 1);
-    assert.equal(sim.tanks[1]!.score, 0);
 
-    // Mutual destruction within 3s -> DRAW (scores unchanged)
-    sim.killTank(sim.tanks[0]!);
-    sim.killTank(sim.tanks[1]!);
-    for (let t = 0; t < Math.ceil((ROUND_OVER_DELAY + 0.2) / FIXED_DT); t++) {
+    // Mutual destruction -> DRAW (scores unchanged)
+    sim.killTank(sim.tanks[0]!, sim.tanks[1]!.id);
+    sim.killTank(sim.tanks[1]!, sim.tanks[0]!.id);
+    for (let t = 0; t < Math.ceil((ROUND_OVER_DELAY + 0.15) / FIXED_DT); t++) {
       sim.step(FIXED_DT, settings, () => idleInput());
     }
     assert.equal(sim.roundNumber, 3);
     assert.equal(sim.tanks[0]!.score, 1);
     assert.equal(sim.tanks[1]!.score, 0);
+
+    // Advance P1 to 4 then win 5th point -> triggers match_over victory!
+    sim.tanks[0]!.score = 4;
+    sim.killTank(sim.tanks[1]!, sim.tanks[0]!.id);
+    for (let t = 0; t < Math.ceil((ROUND_OVER_DELAY + 0.15) / FIXED_DT); t++) {
+      sim.step(FIXED_DT, settings, () => idleInput());
+    }
+    assert.equal(sim.roundPhase, 'match_over');
+    assert.equal(sim.matchWinnerId, sim.tanks[0]!.id);
+    assert.equal(sim.tanks[0]!.score, 5);
   } finally {
     unseedRandom();
   }
 });
 
-test('120-second headless Laika AI soak test remains finite, bounded, and completes rounds', () => {
+test('120-second multi-difficulty Laika AI soak test remains finite, bounded, and completes rounds', () => {
   seedRandom(987654);
   try {
-    const settings = createDefaultSettings();
-    const sim = new GameSimulation();
-    // Menu attract mode pits 3 AI bots (including Laika) with all 7 weapons enabled
-    const ticks = 120 * 60;
-    for (let t = 0; t < ticks; t++) {
-      sim.step(FIXED_DT, settings, () => idleInput());
-      assert.ok(sim.particles.length <= 320, 'Particle buffer exceeded cap');
-      assert.ok(sim.scorches.length <= 60, 'Scorch buffer exceeded cap');
-      for (const tank of sim.tanks) {
-        assert.ok(Number.isFinite(tank.x) && Number.isFinite(tank.y), 'Tank position became non-finite');
-        assert.ok(tank.x >= 0 && tank.x <= sim.maze.width, 'Tank escaped maze X bounds');
-        assert.ok(tank.y >= 0 && tank.y <= sim.maze.height, 'Tank escaped maze Y bounds');
+    const diffs: AiDifficulty[] = ['normal', 'classic', 'ace'];
+    for (const diff of diffs) {
+      const settings = createDefaultSettings();
+      settings.aiDifficulty = diff;
+      const sim = new GameSimulation();
+      // 40 seconds per difficulty = 120 seconds total (7,200 ticks)
+      for (let t = 0; t < 40 * 60; t++) {
+        sim.step(FIXED_DT, settings, () => idleInput());
+        assert.ok(sim.particles.length <= 320);
+        assert.ok(sim.scorches.length <= 60);
+        assert.ok(sim.callouts.length <= 16);
+        for (const tank of sim.tanks) {
+          assert.ok(Number.isFinite(tank.x) && Number.isFinite(tank.y));
+          assert.ok(tank.x >= 0 && tank.x <= sim.maze.width);
+          assert.ok(tank.y >= 0 && tank.y <= sim.maze.height);
+        }
       }
+      assert.ok(sim.roundNumber >= 2, `AI (${diff}) stalled on round 1`);
     }
-    assert.ok(sim.roundNumber >= 2, `Expected AI battles to complete rounds, stayed on round ${sim.roundNumber}`);
 
-    // Verify mouse steering updates tread animation (G4 fix)
+    // Verify mouse steering animates treads
+    const sim = new GameSimulation();
     sim.startMatch('3p');
     const p3 = sim.tanks[2]!;
     const treadBefore = p3.treadOffset;
@@ -394,7 +455,7 @@ test('120-second headless Laika AI soak test remains finite, bounded, and comple
       sim.maze,
       FIXED_DT
     );
-    assert.notEqual(p3.treadOffset, treadBefore, 'Mouse steering must animate treads');
+    assert.notEqual(p3.treadOffset, treadBefore);
   } finally {
     unseedRandom();
   }

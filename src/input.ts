@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Keyboard and mouse input controller (Firefox / Gecko hardened).
+// Keyboard, mouse, and standard Gamepad API input controller (Firefox / Gecko hardened).
 
 import { NUMPAD_P3_KEYS } from './constants';
 import { isValidKeyCode } from './settings';
@@ -18,6 +18,11 @@ const ALWAYS_PREVENT_CODES = new Set([
   'ArrowRight',
 ]);
 
+interface GamepadPrevState {
+  fire: boolean;
+  pause: boolean;
+}
+
 export class InputManager {
   private heldCodes = new Set<string>();
   private queuedPressCodes = new Set<string>();
@@ -32,6 +37,8 @@ export class InputManager {
   private mouseLeftHeld = false;
   private mouseLeftPressed = false;
   private mouseRightHeld = false;
+
+  private gamepadPrev = new Map<number, GamepadPrevState>();
 
   private canvas: HTMLCanvasElement;
   private transform: CanvasTransform = { offsetX: 0, offsetY: 0, scale: 1 };
@@ -49,6 +56,10 @@ export class InputManager {
 
   public setPauseCallback(cb: () => void): void {
     this.pauseCallback = cb;
+  }
+
+  public getMouseWorld(): { x: number; y: number; active: boolean } {
+    return { x: this.mouseWorldX, y: this.mouseWorldY, active: this.mouseActive };
   }
 
   public setGameplayKeyContext(
@@ -129,7 +140,18 @@ export class InputManager {
         return;
       }
 
-      // Prevent browser scrolling & Firefox "search when you start typing" during active play
+      // Allow `P` as a pause shortcut during play when not bound to any player control
+      if (
+        e.code === 'KeyP' &&
+        !e.repeat &&
+        this.gameplayActive &&
+        !this.activeGameplayCodes.has('KeyP')
+      ) {
+        e.preventDefault();
+        this.pauseCallback?.();
+        return;
+      }
+
       if (
         ALWAYS_PREVENT_CODES.has(e.code) ||
         (this.gameplayActive &&
@@ -168,6 +190,9 @@ export class InputManager {
 
     this.canvas.addEventListener('mousemove', updateMousePos);
     this.canvas.addEventListener('mouseenter', updateMousePos);
+    this.canvas.addEventListener('mouseleave', () => {
+      this.mouseActive = false;
+    });
 
     this.canvas.addEventListener('mousedown', (e: MouseEvent) => {
       updateMousePos(e);
@@ -192,16 +217,114 @@ export class InputManager {
     });
   }
 
+  /**
+   * Polls connected standard gamepads for pause button presses once per frame.
+   */
+  public pollGamepadPause(): void {
+    const pads = this.getConnectedGamepads();
+    for (let i = 0; i < pads.length; i++) {
+      const gp = pads[i]!;
+      const startPressed = Boolean(gp.buttons[9]?.pressed);
+      const prev = this.gamepadPrev.get(gp.index) ?? { fire: false, pause: false };
+      if (startPressed && !prev.pause) {
+        prev.pause = true;
+        this.gamepadPrev.set(gp.index, prev);
+        this.pauseCallback?.();
+        return;
+      }
+      prev.pause = startPressed;
+      this.gamepadPrev.set(gp.index, prev);
+    }
+  }
+
+  private getConnectedGamepads(): Gamepad[] {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return [];
+    }
+    try {
+      const raw = navigator.getGamepads();
+      const result: Gamepad[] = [];
+      for (let i = 0; i < raw.length; i++) {
+        const gp = raw[i];
+        if (gp && gp.connected) result.push(gp);
+      }
+      return result;
+    } catch {
+      return [];
+    }
+  }
+
+  private readGamepadOverlay(playerIndex: number, base: PlayerInputState): PlayerInputState {
+    const pads = this.getConnectedGamepads();
+    const gp = pads[playerIndex];
+    if (!gp) return base;
+
+    const deadzone = 0.28;
+    const axX = gp.axes[0] ?? 0;
+    const axY = gp.axes[1] ?? 0;
+
+    const dUp = Boolean(gp.buttons[12]?.pressed);
+    const dDown = Boolean(gp.buttons[13]?.pressed);
+    const dLeft = Boolean(gp.buttons[14]?.pressed);
+    const dRight = Boolean(gp.buttons[15]?.pressed);
+
+    const forward = axY < -deadzone || dUp;
+    const backward = axY > deadzone || dDown;
+    const left = axX < -deadzone || dLeft;
+    const right = axX > deadzone || dRight;
+    const fireHeld = Boolean(
+      gp.buttons[0]?.pressed ||
+        gp.buttons[2]?.pressed ||
+        gp.buttons[5]?.pressed ||
+        gp.buttons[7]?.pressed
+    );
+
+    const prev = this.gamepadPrev.get(gp.index) ?? { fire: false, pause: false };
+    const firePressed = fireHeld && !prev.fire;
+    prev.fire = fireHeld;
+    this.gamepadPrev.set(gp.index, prev);
+
+    // If gamepad is actively providing directional input for P3, override mouse steering cleanly
+    const padActive = forward || backward || left || right || fireHeld;
+    if (base.useMouse && padActive) {
+      return {
+        forward,
+        backward,
+        left,
+        right,
+        fireHeld: base.fireHeld || fireHeld,
+        firePressed: base.firePressed || firePressed,
+        useMouse: false,
+        mouseX: 0,
+        mouseY: 0,
+        mouseActive: false,
+        mouseReverse: false,
+      };
+    }
+
+    return {
+      ...base,
+      forward: base.forward || forward,
+      backward: base.backward || backward,
+      left: base.left || left,
+      right: base.right || right,
+      fireHeld: base.fireHeld || fireHeld,
+      firePressed: base.firePressed || firePressed,
+    };
+  }
+
   public getPlayerInput(
     playerIndex: number,
     mode: GameMode,
     settings: GameSettings
   ): PlayerInputState {
+    let base: PlayerInputState;
+
     if (playerIndex === 0) {
       const k = settings.p1Keys;
       const extraFireHeld = mode === '1p' && this.heldCodes.has('Space');
       const extraFirePressed = mode === '1p' && this.queuedPressCodes.has('Space');
-      return {
+      base = {
         forward: this.heldCodes.has(k.up),
         backward: this.heldCodes.has(k.down),
         left: this.heldCodes.has(k.left),
@@ -214,14 +337,10 @@ export class InputManager {
         mouseActive: false,
         mouseReverse: false,
       };
-    }
-
-    if (playerIndex === 1) {
-      return this.readKeyBinding(settings.p2Keys);
-    }
-
-    if (settings.p3MouseControl) {
-      return {
+    } else if (playerIndex === 1) {
+      base = this.readKeyBinding(settings.p2Keys);
+    } else if (settings.p3MouseControl) {
+      base = {
         forward: false,
         backward: false,
         left: false,
@@ -234,9 +353,11 @@ export class InputManager {
         mouseActive: this.mouseActive,
         mouseReverse: this.mouseRightHeld,
       };
+    } else {
+      base = this.readKeyBinding(NUMPAD_P3_KEYS);
     }
 
-    return this.readKeyBinding(NUMPAD_P3_KEYS);
+    return this.readGamepadOverlay(playerIndex, base);
   }
 
   private readKeyBinding(k: KeyBinding): PlayerInputState {

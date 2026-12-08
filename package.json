@@ -1,6 +1,6 @@
 {
   "name": "tank-trouble-classic",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Open-source TypeScript & Canvas 2D reimplementation of the original Tank Trouble Classic Flash game, targeting Firefox and Gecko.",
   "license": "GPL-3.0-or-later",
   "private": false,

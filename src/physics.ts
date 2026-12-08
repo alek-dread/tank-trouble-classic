@@ -24,6 +24,7 @@ import type {
   Maze,
   PierceRayResult,
   PlayerInputState,
+  ProjectileStepResult,
   RayBounceResult,
   Tank,
   Vec2,
@@ -148,8 +149,8 @@ export function resolveTankPairs(tanks: Tank[], maze: Maze): void {
       a.y -= mtv.y * 0.5;
       b.x += mtv.x * 0.5;
       b.y += mtv.y * 0.5;
-      resolveTankWalls(a, maze, 3);
-      resolveTankWalls(b, maze, 3);
+      resolveTankWalls(a, maze, 5);
+      resolveTankWalls(b, maze, 5);
     }
   }
 }
@@ -254,13 +255,14 @@ export function computeSafeRearDrop(
 
 /**
  * Advances a bouncing circle projectile with exact continuous collision detection (CCD).
- * Returns the number of wall bounces that occurred this step.
+ * Returns bounce count and the exact traversed polyline (used for swept tank hit detection).
  */
 export function stepBouncingProjectile(
   proj: { x: number; y: number; vx: number; vy: number; radius: number },
   maze: Maze,
   dt: number
-): number {
+): ProjectileStepResult {
+  const trail: Vec2[] = [{ x: proj.x, y: proj.y }];
   let remTime = dt;
   let bounces = 0;
   const maxSubBounces = 5;
@@ -287,6 +289,7 @@ export function stepBouncingProjectile(
       const safeT = Math.max(0, bestT - 1e-4);
       proj.x += dx * safeT + bestNx * 0.25;
       proj.y += dy * safeT + bestNy * 0.25;
+      trail.push({ x: proj.x, y: proj.y });
 
       // Exact specular reflection with speed preservation across repeated bounces
       const speedBefore = Math.hypot(proj.vx, proj.vy);
@@ -307,11 +310,12 @@ export function stepBouncingProjectile(
     } else {
       proj.x += dx;
       proj.y += dy;
+      trail.push({ x: proj.x, y: proj.y });
       break;
     }
   }
 
-  return bounces;
+  return { bounces, trail };
 }
 
 export function isCircleHittingTank(
@@ -331,6 +335,47 @@ export function isCircleHittingTank(
     HALF_LEN - 1,
     HALF_WID - 1
   );
+}
+
+/**
+ * Checks whether any segment of a projectile's swept path intersected a tank's OBB,
+ * catching fast grazing and corner-bounce hits that endpoint-only checks can miss.
+ */
+export function isTrailHittingTank(
+  trail: Vec2[],
+  radius: number,
+  tank: Tank
+): boolean {
+  if (!tank.alive || trail.length === 0) return false;
+  if (trail.length === 1) {
+    return isCircleHittingTank(trail[0]!.x, trail[0]!.y, radius, tank);
+  }
+  for (let i = 0; i < trail.length - 1; i++) {
+    const a = trail[i]!;
+    const b = trail[i + 1]!;
+    const segDx = b.x - a.x;
+    const segDy = b.y - a.y;
+    const segLen = Math.hypot(segDx, segDy);
+    if (segLen < 1e-4) {
+      if (isCircleHittingTank(b.x, b.y, radius, tank)) return true;
+      continue;
+    }
+    const hit = rayVsObb(
+      a.x,
+      a.y,
+      segDx / segLen,
+      segDy / segLen,
+      segLen,
+      tank.x,
+      tank.y,
+      tank.angle,
+      HALF_LEN - 1,
+      HALF_WID - 1,
+      radius
+    );
+    if (hit !== null) return true;
+  }
+  return false;
 }
 
 /**
@@ -457,13 +502,16 @@ export function traceDeathRay(
     }
   }
 
-  // Record every thin interior wall intersection before solidT (for awesome scorch sparks)
+  // Visual beam starts at the emitter tip (unless a solid block is closer)
+  const emitterOffset = Math.min(TANK_BARREL_LENGTH - 3, Math.max(0, solidT - 1));
+
+  // Record every thin interior wall intersection ahead of the emitter before solidT
   const piercePoints: Vec2[] = [];
   for (let i = 0; i < maze.walls.length; i++) {
     const w = maze.walls[i]!;
     if (w.solid) continue;
     const hit = rayVsAabb(originX, originY, dx, dy, solidT, w, 0);
-    if (hit && hit.t > 2 && hit.t < solidT) {
+    if (hit && hit.t > emitterOffset && hit.t < solidT) {
       piercePoints.push({ x: hit.x, y: hit.y });
     }
   }
@@ -491,8 +539,6 @@ export function traceDeathRay(
     }
   }
 
-  // Visual beam starts at the emitter tip (unless a solid block is closer)
-  const emitterOffset = Math.min(TANK_BARREL_LENGTH - 3, Math.max(0, solidT - 1));
   return {
     start: { x: originX + dx * emitterOffset, y: originY + dy * emitterOffset },
     end: { x: originX + dx * solidT, y: originY + dy * solidT },

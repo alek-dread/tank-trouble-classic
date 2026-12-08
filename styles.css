@@ -51,11 +51,23 @@ body {
 /* Top-right minimalist icon bar */
 #top-toolbar {
   position: absolute;
-  top: 12px;
+  top: 10px;
   right: 14px;
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 7px;
   z-index: 15;
+}
+
+.match-goal-tag {
+  padding: 5px 9px;
+  border: 2px solid #4d4d4d;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.94);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #333333;
 }
 
 .icon-btn {
@@ -95,10 +107,10 @@ body {
 
 .menu-panel {
   width: min(680px, 100%);
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.95);
   border: 3px solid #3f3f3f;
   border-radius: 10px;
-  padding: 28px 28px 22px;
+  padding: 28px 28px 20px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
   text-align: center;
 }
@@ -194,7 +206,8 @@ body {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: 2.5px solid #2570d4;
   outline-offset: 2px;
 }
@@ -274,6 +287,8 @@ kbd {
 .menu-footer {
   display: flex;
   justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .menu-disclaimer {
@@ -283,7 +298,7 @@ kbd {
   line-height: 1.35;
 }
 
-/* Classic Bottom Scorebar */
+/* Bottom Scorebar */
 #hud-bar {
   flex: 0 0 auto;
   background: #ffffff;
@@ -324,14 +339,15 @@ kbd {
 .score-info {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 108px;
+  gap: 4px;
+  min-width: 120px;
 }
 
 .score-top-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 18px;
 }
 
 .score-name {
@@ -348,6 +364,24 @@ kbd {
   border-radius: 4px;
   background: #222222;
   color: #ffffff;
+}
+
+.ammo-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ammo-pip {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid #444444;
+  background: transparent;
+}
+
+.ammo-pip.filled {
+  background: #222222;
 }
 
 .score-controls {
@@ -390,11 +424,11 @@ kbd {
   transform: scale(1.3);
 }
 
-/* Modals (Pause & Settings) */
+/* Modals (Pause, Victory, Guide & Settings) */
 .modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.8);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -429,8 +463,58 @@ kbd {
   gap: 10px;
 }
 
+.victory-card {
+  width: min(500px, 100%);
+  text-align: center;
+}
+
+.victory-card h2 {
+  margin: 8px 0 14px;
+  font-family: "Arial Black", "Liberation Sans", sans-serif;
+  font-size: 26px;
+  letter-spacing: 0.06em;
+}
+
+#victory-tank-canvas {
+  display: block;
+  margin: 0 auto;
+}
+
+.victory-stats {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 18px;
+  font-size: 12.5px;
+}
+
+.victory-stats th,
+.victory-stats td {
+  padding: 7px 6px;
+  border-bottom: 1px solid #e4e4e4;
+  text-align: center;
+}
+
+.victory-stats th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #666666;
+  background: #f6f6f6;
+}
+
+.victory-stats td.stat-player {
+  font-weight: 800;
+  text-align: left;
+}
+
+.victory-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
 .settings-card {
-  width: min(580px, 100%);
+  width: min(600px, 100%);
 }
 
 .modal-header {
@@ -477,22 +561,27 @@ kbd {
   color: #444444;
 }
 
+.inline-actions {
+  display: flex;
+  gap: 12px;
+}
+
 .weapon-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
   gap: 8px;
 }
 
 .weapon-toggle-card {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 6px 8px;
   border: 1.5px solid #cccccc;
   border-radius: 6px;
   background: #fafafa;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -510,6 +599,41 @@ kbd {
   flex-shrink: 0;
 }
 
+.guide-intro {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #333333;
+}
+
+.guide-weapon-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 8px;
+}
+
+.guide-weapon-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.guide-weapon-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.guide-weapon-text span {
+  color: #555555;
+}
+
 .settings-row-group {
   display: flex;
   flex-direction: column;
@@ -518,6 +642,31 @@ kbd {
   background: #f6f6f6;
   border-radius: 6px;
   border: 1px solid #e0e0e0;
+}
+
+.select-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.select-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.select-row select {
+  padding: 5px 8px;
+  border: 1.5px solid #666666;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #1f1f1f;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 .toggle-row,
@@ -535,6 +684,54 @@ kbd {
 
 .volume-row input[type="range"] {
   width: 180px;
+}
+
+.color-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  background: #fafafa;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+}
+
+.color-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.color-picker-label {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #333333;
+}
+
+.swatch-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #222222;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 90ms ease, box-shadow 90ms ease;
+}
+
+.color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.color-swatch.selected {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #111111;
+  transform: scale(1.12);
 }
 
 .section-head {
@@ -646,10 +843,9 @@ kbd {
 }
 
 @media (max-width: 640px) {
-  .mode-buttons {
-    grid-template-columns: 1fr;
-  }
-  .rebind-table {
+  .mode-buttons,
+  .rebind-table,
+  .select-grid {
     grid-template-columns: 1fr;
   }
 }

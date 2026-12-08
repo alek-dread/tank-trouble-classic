@@ -17,14 +17,21 @@
 
       <!-- Top-right minimalist in-game toolbar -->
       <div id="top-toolbar" hidden>
+        <span id="match-goal-tag" class="match-goal-tag" hidden></span>
+        <button id="btn-fullscreen" class="icon-btn" type="button" title="Toggle Fullscreen" aria-label="Toggle Fullscreen">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
         <button id="btn-mute" class="icon-btn" type="button" title="Toggle Sound" aria-label="Mute Sound">
           <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
           <svg id="icon-sound-off" hidden viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
         </button>
+        <button id="btn-guide" class="icon-btn" type="button" title="Weapons &amp; Controls Guide" aria-label="Guide">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
         <button id="btn-settings" class="icon-btn" type="button" title="Options &amp; Weapons" aria-label="Options">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
-        <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc)" aria-label="Pause">
+        <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc / P)" aria-label="Pause">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>
         </button>
         <button id="btn-home" class="icon-btn" type="button" title="Main Menu" aria-label="Main Menu">
@@ -77,21 +84,22 @@
 
           <div class="menu-controls-summary">
             <div class="ctrl-item">
-              <span class="dot dot-red"></span>
+              <span id="menu-dot-p1" class="dot dot-red"></span>
               <strong>P1:</strong> Arrows + <kbd>M</kbd>
             </div>
             <div class="ctrl-item">
-              <span class="dot dot-green"></span>
+              <span id="menu-dot-p2" class="dot dot-green"></span>
               <strong>P2:</strong> <kbd>E</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd> + <kbd>Q</kbd>
             </div>
             <div class="ctrl-item">
-              <span class="dot dot-blue"></span>
+              <span id="menu-dot-p3" class="dot dot-blue"></span>
               <strong>P3:</strong> Mouse + Click
             </div>
           </div>
 
           <div class="menu-footer">
             <button id="btn-menu-settings" class="secondary-btn" type="button">⚙ Weapons &amp; Options</button>
+            <button id="btn-menu-guide" class="secondary-btn" type="button">? How to Play</button>
           </div>
 
           <p class="menu-disclaimer">
@@ -113,6 +121,57 @@
         </div>
       </section>
 
+      <!-- Match Victory Overlay -->
+      <section id="victory-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="victory-title" hidden>
+        <div class="modal-card victory-card">
+          <canvas id="victory-tank-canvas" width="96" height="68"></canvas>
+          <h2 id="victory-title">PLAYER 1 WINS!</h2>
+          <table class="victory-stats">
+            <thead>
+              <tr>
+                <th>Tank</th>
+                <th>Score</th>
+                <th>Kills</th>
+                <th>Self-KOs</th>
+                <th>Crates</th>
+                <th>Shots</th>
+              </tr>
+            </thead>
+            <tbody id="victory-stats-body"></tbody>
+          </table>
+          <div class="victory-actions">
+            <button id="btn-victory-again" class="primary-btn" type="button">Play Again</button>
+            <button id="btn-victory-menu" class="secondary-btn" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Weapons & Controls Guide Modal -->
+      <section id="guide-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
+        <div class="modal-card settings-card">
+          <div class="modal-header">
+            <h2 id="guide-title">WEAPONS &amp; CONTROLS GUIDE</h2>
+            <button id="btn-guide-close" class="close-btn" type="button" aria-label="Close">✕</button>
+          </div>
+          <div class="settings-section">
+            <h3>Core Rules</h3>
+            <p class="guide-intro">
+              Each tank holds up to <strong>5 active standard shells</strong> that ricochet off maze walls for 10 seconds—and can destroy your own tank. When one tank remains, a <strong>3-second grace window</strong> lets lingering projectiles force a <strong>DRAW!</strong>
+            </p>
+          </div>
+          <div class="settings-section">
+            <h3>Power-Up Arsenal</h3>
+            <div id="guide-weapon-list" class="guide-weapon-list"></div>
+          </div>
+          <div class="settings-section">
+            <h3>Controls &amp; Gamepads</h3>
+            <p class="guide-intro">
+              <strong>P1:</strong> Arrow Keys + M (Space also fires in 1P). <strong>P2:</strong> E/S/D/F + Q. <strong>P3:</strong> Mouse Steering + Left-Click (Right-Click reverses; optional Numpad 8/4/5/6 + 0 in Options). Standard USB/Bluetooth gamepads are supported automatically (Left Stick / D-Pad + A/X/RT to fire, Start to pause). Press <strong>Esc</strong> or <strong>P</strong> to pause.
+            </p>
+          </div>
+        </div>
+      </section>
+
       <!-- Settings & Weapons Modal -->
       <section id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
         <div class="modal-card settings-card">
@@ -122,11 +181,36 @@
           </div>
 
           <div class="settings-section">
-            <h3>Power-Up Weapons</h3>
+            <div class="section-head">
+              <h3>Power-Up Weapons</h3>
+              <div class="inline-actions">
+                <button id="btn-weapons-all" class="link-btn" type="button">Enable All</button>
+                <button id="btn-weapons-none" class="link-btn" type="button">Pure Cannon</button>
+              </div>
+            </div>
             <div id="weapon-toggles" class="weapon-grid"></div>
           </div>
 
           <div class="settings-section settings-row-group">
+            <div class="select-grid">
+              <label class="select-row">
+                <span><strong>Laika AI Difficulty</strong></span>
+                <select id="opt-ai-difficulty">
+                  <option value="normal">Normal</option>
+                  <option value="classic">Classic (Laika)</option>
+                  <option value="ace">Ace</option>
+                </select>
+              </label>
+              <label class="select-row">
+                <span><strong>Match Target</strong></span>
+                <select id="opt-match-limit">
+                  <option value="0">Endless Classic</option>
+                  <option value="5">First to 5</option>
+                  <option value="10">First to 10</option>
+                  <option value="20">First to 20</option>
+                </select>
+              </label>
+            </div>
             <label class="toggle-row">
               <input id="opt-laika-laser" type="checkbox" />
               <span><strong>Classic Laika Mode:</strong> Laser only in 1-Player matches</span>
@@ -135,10 +219,19 @@
               <input id="opt-p3-mouse" type="checkbox" />
               <span><strong>Player 3 Mouse Steering:</strong> Uncheck for Numpad (8/4/5/6 + 0)</span>
             </label>
+            <label class="toggle-row">
+              <input id="opt-screen-shake" type="checkbox" />
+              <span><strong>Impact Screen Shake:</strong> Subtle camera shake on explosions &amp; blasts</span>
+            </label>
             <label class="volume-row">
               <span><strong>Sound Volume</strong></span>
               <input id="opt-volume" type="range" min="0" max="100" value="75" />
             </label>
+          </div>
+
+          <div class="settings-section">
+            <h3>Tank Colors</h3>
+            <div id="tank-color-pickers" class="color-picker-list"></div>
           </div>
 
           <div class="settings-section">
@@ -148,7 +241,7 @@
             </div>
             <div class="rebind-table">
               <div class="rebind-col">
-                <div class="rebind-title"><span class="dot dot-red"></span> Player 1</div>
+                <div class="rebind-title"><span id="rebind-dot-p1" class="dot dot-red"></span> Player 1</div>
                 <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p1:up">↑</button></div>
                 <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p1:down">↓</button></div>
                 <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p1:left">←</button></div>
@@ -156,7 +249,7 @@
                 <div class="rebind-row"><span>Fire</span><button type="button" class="key-btn" data-rebind="p1:fire">M</button></div>
               </div>
               <div class="rebind-col">
-                <div class="rebind-title"><span class="dot dot-green"></span> Player 2</div>
+                <div class="rebind-title"><span id="rebind-dot-p2" class="dot dot-green"></span> Player 2</div>
                 <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p2:up">E</button></div>
                 <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p2:down">D</button></div>
                 <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p2:left">S</button></div>

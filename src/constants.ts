@@ -3,10 +3,16 @@
 //
 // The original Flash binary was not available for frame-by-frame measurement.
 // Values follow community documentation where it exists (5-bullet cap, Laser
-// sight, weapon list, Laika laser-only rule) and are otherwise tuned by feel.
-// The "(documented)" tag marks those values.
+// sight, classic weapon roster, Laika laser-only rule) and are otherwise tuned
+// by feel. The "(documented)" tag marks those values.
 
-import type { GameSettings, KeyBinding, SpecialWeaponType, TankPalette } from './types';
+import type {
+  GameSettings,
+  KeyBinding,
+  SpecialWeaponType,
+  TankColorId,
+  TankPalette,
+} from './types';
 
 export const FIXED_DT = 1 / 60;
 export const MAX_FRAME_DT = 0.05;
@@ -57,13 +63,13 @@ export const FRAG_SHRAPNEL_RADIUS = 2.5;
 export const FRAG_SHRAPNEL_LIFETIME = 2.1;
 
 export const RC_MISSILE_SPEED = 225;
-export const RC_MISSILE_TURN_SPEED = 4.4;
+export const RC_MISSILE_TURN_SPEED = 4.5;
 export const RC_MISSILE_LIFETIME = 8.5;
 export const RC_MISSILE_RADIUS = 5.0;
 
 export const HOMING_MISSILE_SPEED = 205;
-export const HOMING_MISSILE_ARMED_SPEED = 220;
-export const HOMING_MISSILE_TURN_SPEED = 5.4;
+export const HOMING_MISSILE_ARMED_SPEED = 224;
+export const HOMING_MISSILE_TURN_SPEED = 6.8;
 export const HOMING_MISSILE_ARM_TIME = 1.8;
 export const HOMING_MISSILE_LIFETIME = 11.0;
 export const HOMING_MISSILE_RADIUS = 5.0;
@@ -80,6 +86,12 @@ export const BOOBY_TRAP_SHRAPNEL_COUNT = 14;
 export const BOOBY_TRAP_SHRAPNEL_SPEED = 335;
 export const BOOBY_TRAP_SHRAPNEL_LIFETIME = 1.8;
 
+export const SHOTGUN_PELLET_COUNT = 7;
+export const SHOTGUN_SPREAD_RAD = 0.44;
+export const SHOTGUN_PELLET_SPEED = 325;
+export const SHOTGUN_PELLET_RADIUS = 2.7;
+export const SHOTGUN_PELLET_LIFETIME = 3.2;
+
 // Crate spawning
 export const CRATE_SIZE = 28;
 export const CRATE_PICKUP_RADIUS = 22;
@@ -91,6 +103,7 @@ export const CRATE_SPAWN_MAX = 9.5;
 
 // Round flow
 export const ROUND_OVER_DELAY = 3.0; // grace window in which a draw can still happen
+export const ROUND_FADE_IN_DURATION = 0.22;
 
 // Flat, high-contrast palette in the spirit of the original
 export const COLORS = {
@@ -106,32 +119,87 @@ export const COLORS = {
   deathRayOuter: '#22d3ee',
 };
 
-export const PALETTE_RED: TankPalette = {
-  body: '#d62828',
-  dark: '#8f1717',
-  light: '#f04e4e',
-  tread: '#333333',
-  smoke: '#e53935',
-  accent: '#ff8a80',
+export const TANK_COLOR_IDS: TankColorId[] = [
+  'red',
+  'green',
+  'blue',
+  'yellow',
+  'purple',
+  'orange',
+  'teal',
+  'pink',
+];
+
+export const TANK_PALETTES: Record<TankColorId, TankPalette> = {
+  red: {
+    body: '#d62828',
+    dark: '#8f1717',
+    light: '#f04e4e',
+    tread: '#333333',
+    smoke: '#e53935',
+    accent: '#ff8a80',
+  },
+  green: {
+    body: '#2ea034',
+    dark: '#1b6920',
+    light: '#52c458',
+    tread: '#333333',
+    smoke: '#43a047',
+    accent: '#81c784',
+  },
+  blue: {
+    body: '#2570d4',
+    dark: '#15478c',
+    light: '#4d94f0',
+    tread: '#333333',
+    smoke: '#1e88e5',
+    accent: '#64b5f6',
+  },
+  yellow: {
+    body: '#d9a404',
+    dark: '#8c6500',
+    light: '#f5cb42',
+    tread: '#333333',
+    smoke: '#e6b400',
+    accent: '#ffe082',
+  },
+  purple: {
+    body: '#7e3af2',
+    dark: '#4c1d95',
+    light: '#a78bfa',
+    tread: '#333333',
+    smoke: '#8b5cf6',
+    accent: '#c4b5fd',
+  },
+  orange: {
+    body: '#ea580c',
+    dark: '#9a3412',
+    light: '#fb923c',
+    tread: '#333333',
+    smoke: '#f97316',
+    accent: '#fdba74',
+  },
+  teal: {
+    body: '#0d9488',
+    dark: '#115e59',
+    light: '#2dd4bf',
+    tread: '#333333',
+    smoke: '#14b8a6',
+    accent: '#99f6e4',
+  },
+  pink: {
+    body: '#db2777',
+    dark: '#831843',
+    light: '#f472b6',
+    tread: '#333333',
+    smoke: '#ec4899',
+    accent: '#fbcfe8',
+  },
 };
 
-export const PALETTE_GREEN: TankPalette = {
-  body: '#2ea034',
-  dark: '#1b6920',
-  light: '#52c458',
-  tread: '#333333',
-  smoke: '#43a047',
-  accent: '#81c784',
-};
-
-export const PALETTE_BLUE: TankPalette = {
-  body: '#2570d4',
-  dark: '#15478c',
-  light: '#4d94f0',
-  tread: '#333333',
-  smoke: '#1e88e5',
-  accent: '#64b5f6',
-};
+export const PALETTE_RED: TankPalette = TANK_PALETTES.red;
+export const PALETTE_GREEN: TankPalette = TANK_PALETTES.green;
+export const PALETTE_BLUE: TankPalette = TANK_PALETTES.blue;
 
 export const PALETTE_LAIKA: TankPalette = {
   body: '#5a5f66',
@@ -139,7 +207,7 @@ export const PALETTE_LAIKA: TankPalette = {
   light: '#828891',
   tread: '#1f2226',
   smoke: '#454a52',
-  accent: '#f2b134', // amber antenna beacon (original design)
+  accent: '#ff2a2a',
 };
 
 export const ALL_SPECIAL_WEAPONS: SpecialWeaponType[] = [
@@ -150,6 +218,7 @@ export const ALL_SPECIAL_WEAPONS: SpecialWeaponType[] = [
   'homing_missile',
   'death_ray',
   'booby_trap',
+  'shotgun',
 ];
 
 export const WEAPON_LABELS: Record<SpecialWeaponType, { name: string; desc: string }> = {
@@ -180,6 +249,10 @@ export const WEAPON_LABELS: Record<SpecialWeaponType, { name: string; desc: stri
   booby_trap: {
     name: 'Booby Trap',
     desc: 'Drops up to 3 stealth mines behind your tank that burst into shrapnel.',
+  },
+  shotgun: {
+    name: 'Shotgun',
+    desc: 'Discharges a wide 7-shell fan of bouncing pellets at close range.',
   },
 };
 
@@ -213,6 +286,12 @@ export function createDefaultSettings(): GameSettings {
     volume: 0.75,
     laikaLaserOnly: true,
     p3MouseControl: true,
+    aiDifficulty: 'classic',
+    matchLimit: 0,
+    screenShake: true,
+    p1Color: 'red',
+    p2Color: 'green',
+    p3Color: 'blue',
     enabledWeapons: {
       laser: true,
       gatling: true,
@@ -221,6 +300,7 @@ export function createDefaultSettings(): GameSettings {
       homing_missile: true,
       death_ray: true,
       booby_trap: true,
+      shotgun: true,
     },
     p1Keys: { ...DEFAULT_P1_KEYS },
     p2Keys: { ...DEFAULT_P2_KEYS },

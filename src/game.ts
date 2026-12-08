@@ -1,31 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Browser shell connecting the headless GameSimulation to rAF, input, audio, and rendering.
+// Browser shell connecting GameSimulation to rAF, input, audio, and rendering.
 
 import type { SoundEngine } from './audio';
 import { FIXED_DT, MAX_FRAME_DT } from './constants';
 import type { InputManager } from './input';
-import type { GameRenderer } from './renderer';
+import type { GameRenderer, MouseReticleState } from './renderer';
 import { loadSettings, saveSettings as persistSettings } from './settings';
 import { GameSimulation } from './simulation';
-import type { GameMode, GameScreen, GameSettings, Tank, TankPalette } from './types';
+import type {
+  GameMode,
+  GameScreen,
+  GameSettings,
+  MatchLimit,
+  RoundPhase,
+  Tank,
+  TankPalette,
+  TankStats,
+} from './types';
+
+export interface HudTankSnapshot {
+  id: number;
+  name: string;
+  palette: TankPalette;
+  isLaika: boolean;
+  isAI: boolean;
+  alive: boolean;
+  score: number;
+  scoreFlashing: boolean;
+  weapon: Tank['weapon'];
+  weaponAmmo: number;
+  standardAmmoRemaining: number;
+  stats: TankStats;
+}
 
 export interface HudSnapshot {
   screen: GameScreen;
   mode: GameMode;
   paused: boolean;
   roundNumber: number;
-  tanks: Array<{
-    id: number;
-    name: string;
-    palette: TankPalette;
-    isLaika: boolean;
-    isAI: boolean;
-    alive: boolean;
-    score: number;
-    scoreFlashing: boolean;
-    weapon: Tank['weapon'];
-    weaponAmmo: number;
-  }>;
+  roundPhase: RoundPhase;
+  matchLimit: MatchLimit;
+  matchWinnerId: number | null;
+  tanks: HudTankSnapshot[];
 }
 
 export class TankTroubleGame {
@@ -39,6 +55,7 @@ export class TankTroubleGame {
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private accumulator = 0;
+  private clockSec = 0;
   private onHudUpdate: ((snapshot: HudSnapshot) => void) | null = null;
 
   constructor(input: InputManager, renderer: GameRenderer, sound: SoundEngine) {
@@ -68,7 +85,10 @@ export class TankTroubleGame {
       const rawDt = Math.min(MAX_FRAME_DT, Math.max(0, (now - this.lastTimestamp) / 1000));
       this.lastTimestamp = now;
 
+      this.input.pollGamepadPause();
+
       if (!this.paused) {
+        this.clockSec += rawDt;
         this.accumulator += rawDt;
         while (this.accumulator >= FIXED_DT) {
           this.sim.step(FIXED_DT, this.settings, (playerIndex) =>
@@ -76,6 +96,20 @@ export class TankTroubleGame {
           );
           this.input.flushEdgeTriggers();
           this.accumulator -= FIXED_DT;
+        }
+      }
+
+      let mouseReticle: MouseReticleState | null = null;
+      if (
+        this.sim.screen === 'playing' &&
+        !this.paused &&
+        this.sim.mode === '3p' &&
+        this.settings.p3MouseControl
+      ) {
+        const p3 = this.sim.tanks[2];
+        const m = this.input.getMouseWorld();
+        if (p3 && p3.alive && m.active) {
+          mouseReticle = { x: m.x, y: m.y, color: p3.palette.body };
         }
       }
 
@@ -90,10 +124,16 @@ export class TankTroubleGame {
         crates: this.sim.crates,
         particles: this.sim.particles,
         scorches: this.sim.scorches,
+        callouts: this.sim.callouts,
         roundBanner: this.sim.roundBanner,
         roundBannerColor: this.sim.roundBannerColor,
         roundBannerAlpha: this.sim.roundBannerAlpha,
+        roundFadeTimer: this.sim.roundFadeTimer,
+        shakeIntensity: this.sim.shakeIntensity,
+        screenShakeEnabled: this.settings.screenShake,
+        mouseReticle,
         menuBackdrop: this.sim.screen === 'menu',
+        clockSec: this.clockSec,
       });
       this.input.setCanvasTransform(transform);
 
@@ -109,16 +149,22 @@ export class TankTroubleGame {
 
   public startMatch(mode: GameMode): void {
     this.sound.unlock();
+    this.sound.setPaused(false);
     this.sound.playUiClick();
     this.paused = false;
     this.accumulator = 0;
     this.input.clearAll();
-    this.sim.startMatch(mode);
+    this.sim.startMatch(mode, this.settings);
     this.syncActiveGameplayInput();
     this.emitHud();
   }
 
+  public playAgain(): void {
+    this.startMatch(this.sim.mode);
+  }
+
   public returnToMenu(): void {
+    this.sound.setPaused(false);
     this.sound.playUiClick();
     this.paused = false;
     this.accumulator = 0;
@@ -129,10 +175,11 @@ export class TankTroubleGame {
   }
 
   public togglePause(forceState?: boolean): void {
-    if (this.sim.screen !== 'playing') return;
+    if (this.sim.screen !== 'playing' || this.sim.roundPhase === 'match_over') return;
     this.paused = forceState !== undefined ? forceState : !this.paused;
     this.accumulator = 0;
     this.input.clearAll();
+    this.sound.setPaused(this.paused);
     this.syncActiveGameplayInput();
     this.emitHud();
   }
@@ -145,6 +192,10 @@ export class TankTroubleGame {
     return this.sim.screen;
   }
 
+  public getRoundPhase(): RoundPhase {
+    return this.sim.roundPhase;
+  }
+
   public resetScores(): void {
     this.sim.resetScores();
     this.emitHud();
@@ -153,19 +204,26 @@ export class TankTroubleGame {
   public saveSettings(): void {
     this.sound.setMuted(this.settings.muted);
     this.sound.setVolume(this.settings.volume);
+    this.sim.applyTankColors(this.settings);
     persistSettings(this.settings);
     this.syncActiveGameplayInput();
     this.emitHud();
   }
 
   private syncActiveGameplayInput(): void {
-    const active = this.sim.screen === 'playing' && !this.paused;
+    const active =
+      this.sim.screen === 'playing' && !this.paused && this.sim.roundPhase !== 'match_over';
     this.input.setGameplayKeyContext(active, this.sim.mode, this.settings);
   }
 
   private bindVisibilityPause(): void {
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.sim.screen === 'playing' && !this.paused) {
+      if (
+        document.hidden &&
+        this.sim.screen === 'playing' &&
+        !this.paused &&
+        this.sim.roundPhase !== 'match_over'
+      ) {
         this.togglePause(true);
       }
     });
@@ -178,6 +236,9 @@ export class TankTroubleGame {
       mode: this.sim.mode,
       paused: this.paused,
       roundNumber: this.sim.roundNumber,
+      roundPhase: this.sim.roundPhase,
+      matchLimit: this.settings.matchLimit,
+      matchWinnerId: this.sim.matchWinnerId,
       tanks: this.sim.tanks.map((t) => ({
         id: t.id,
         name: t.name,
@@ -189,6 +250,8 @@ export class TankTroubleGame {
         scoreFlashing: t.scoreFlashTimer > 0,
         weapon: t.weapon,
         weaponAmmo: t.weaponAmmo,
+        standardAmmoRemaining: this.sim.getRemainingStandardAmmo(t.id),
+        stats: { ...t.stats },
       })),
     });
   }
@@ -208,6 +271,7 @@ export class TankTroubleGame {
         paused: this.paused,
         roundNumber: this.sim.roundNumber,
         roundPhase: this.sim.roundPhase,
+        matchWinnerId: this.sim.matchWinnerId,
         maze: {
           cols: this.sim.maze.cols,
           rows: this.sim.maze.rows,
@@ -225,6 +289,7 @@ export class TankTroubleGame {
           weapon: t.weapon,
           weaponAmmo: t.weaponAmmo,
           isAI: t.isAI,
+          stats: { ...t.stats },
         })),
         bullets: this.sim.bullets.length,
         fragBombs: this.sim.fragBombs.length,
@@ -244,9 +309,15 @@ export class TankTroubleGame {
       spawnCrateNow: () => {
         this.sim.spawnCrateNow(this.settings);
       },
-      killTankIndex: (tankIndex: number) => {
+      killTankIndex: (tankIndex: number, killerOwnerId: number | null = null) => {
         const t = this.sim.tanks[tankIndex];
-        if (t && t.alive) this.sim.killTank(t);
+        if (t && t.alive) this.sim.killTank(t, killerOwnerId);
+      },
+      setTankScore: (tankIndex: number, score: number) => {
+        const t = this.sim.tanks[tankIndex];
+        if (!t) return;
+        t.score = score;
+        this.sim.hudDirty = true;
       },
     };
   }

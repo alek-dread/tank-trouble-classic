@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Tank Trouble Classic - Crisp HiDPI Canvas 2D Vector Renderer
+// HiDPI Canvas 2D vector renderer with offscreen maze layer caching & game-feel FX.
 
 import {
   COLORS,
@@ -9,6 +9,7 @@ import {
   GATLING_CHARGE_TIME,
   LASER_MAX_BOUNCES,
   LASER_PREVIEW_LENGTH,
+  ROUND_FADE_IN_DURATION,
   TANK_BARREL_LENGTH,
   TANK_BARREL_WIDTH,
   TANK_LENGTH,
@@ -16,11 +17,12 @@ import {
   TANK_WIDTH,
 } from './constants';
 import type { CanvasTransform } from './input';
-import { computeSafeMuzzleSpawn, traceBouncingRay } from './physics';
+import { computeSafeMuzzleSpawn, traceBouncingRay, traceDeathRay } from './physics';
 import type {
   BeamEffect,
   Bullet,
   Crate,
+  FloatingCallout,
   FragBomb,
   LandMine,
   Maze,
@@ -30,7 +32,14 @@ import type {
   SpecialWeaponType,
   Tank,
   TankPalette,
+  Vec2,
 } from './types';
+
+export interface MouseReticleState {
+  x: number;
+  y: number;
+  color: string;
+}
 
 export interface RenderState {
   maze: Maze;
@@ -43,10 +52,16 @@ export interface RenderState {
   crates: Crate[];
   particles: Particle[];
   scorches: ScorchMark[];
+  callouts: FloatingCallout[];
   roundBanner: string | null;
   roundBannerColor: string;
   roundBannerAlpha: number;
+  roundFadeTimer: number;
+  shakeIntensity: number;
+  screenShakeEnabled: boolean;
+  mouseReticle: MouseReticleState | null;
   menuBackdrop: boolean;
+  clockSec: number;
 }
 
 export class GameRenderer {
@@ -56,12 +71,29 @@ export class GameRenderer {
   private cssHeight = 600;
   private dpr = 1;
   private resizeObserver: ResizeObserver | null = null;
+  private reducedMotion = false;
+
+  // Offscreen maze layer cache (eliminates double-darkened corner shadows & cuts per-frame draw calls)
+  private cachedMaze: Maze | null = null;
+  private cachedScaleKey = '';
+  private floorCanvas: HTMLCanvasElement | null = null;
+  private wallCanvas: HTMLCanvasElement | null = null;
+  private cachePad = 10;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize Canvas 2D context');
     this.ctx = ctx;
+
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.reducedMotion = mq.matches;
+      mq.addEventListener?.('change', (e) => {
+        this.reducedMotion = e.matches;
+      });
+    }
+
     this.measureCanvas();
     this.syncBackingStore();
 
@@ -103,8 +135,78 @@ export class GameRenderer {
     }
   }
 
+  private ensureMazeCache(maze: Maze, scale: number): void {
+    const pixelScale = scale * this.dpr;
+    const key = `${Math.round(pixelScale * 100)}`;
+    if (this.cachedMaze === maze && this.cachedScaleKey === key && this.floorCanvas && this.wallCanvas) {
+      return;
+    }
+
+    this.cachedMaze = maze;
+    this.cachedScaleKey = key;
+
+    const pad = this.cachePad;
+    const wPx = Math.max(1, Math.ceil((maze.width + pad * 2) * pixelScale));
+    const hPx = Math.max(1, Math.ceil((maze.height + pad * 2) * pixelScale));
+
+    // 1. Seamless floor layer
+    const floor = document.createElement('canvas');
+    floor.width = wPx;
+    floor.height = hPx;
+    const fctx = floor.getContext('2d');
+    if (fctx) {
+      fctx.scale(pixelScale, pixelScale);
+      fctx.translate(pad, pad);
+      const cs = maze.cellSize;
+      const halfWt = maze.wallThickness * 0.5;
+      fctx.fillStyle = COLORS.mazeFloor;
+      for (let r = 0; r < maze.rows; r++) {
+        for (let c = 0; c < maze.cols; c++) {
+          if (!maze.cells[r]![c]!.active) continue;
+          fctx.fillRect(c * cs + halfWt - 0.6, r * cs + halfWt - 0.6, cs + 1.2, cs + 1.2);
+        }
+      }
+    }
+
+    // 2. Unified wall layer: render opaque shadow silhouette once at 0.09 alpha (zero T-junction double darkening!)
+    const walls = document.createElement('canvas');
+    walls.width = wPx;
+    walls.height = hPx;
+    const wctx = walls.getContext('2d');
+    if (wctx) {
+      // Render opaque shadow mask first on a scratch canvas so overlapping junctions don't compound alpha
+      const shadowMask = document.createElement('canvas');
+      shadowMask.width = wPx;
+      shadowMask.height = hPx;
+      const sctx = shadowMask.getContext('2d');
+      if (sctx) {
+        sctx.scale(pixelScale, pixelScale);
+        sctx.translate(pad, pad);
+        sctx.fillStyle = '#000000';
+        for (let i = 0; i < maze.walls.length; i++) {
+          const w = maze.walls[i]!;
+          sctx.fillRect(w.x + 2, w.y + 2.5, w.w, w.h);
+        }
+        wctx.save();
+        wctx.globalAlpha = 0.09;
+        wctx.drawImage(shadowMask, 0, 0);
+        wctx.restore();
+      }
+
+      wctx.scale(pixelScale, pixelScale);
+      wctx.translate(pad, pad);
+      wctx.fillStyle = COLORS.mazeWall;
+      for (let i = 0; i < maze.walls.length; i++) {
+        const w = maze.walls[i]!;
+        wctx.fillRect(w.x, w.y, w.w, w.h);
+      }
+    }
+
+    this.floorCanvas = floor;
+    this.wallCanvas = walls;
+  }
+
   public render(state: RenderState): CanvasTransform {
-    // Cheap DPR check without forcing layout (size changes come via ResizeObserver)
     const curDpr = Math.min(window.devicePixelRatio || 1, 2);
     if (curDpr !== this.dpr) {
       this.syncBackingStore();
@@ -113,7 +215,6 @@ export class GameRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Stark white outer background (authentic Tank Trouble Classic!)
     ctx.fillStyle = COLORS.outerBg;
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
@@ -126,32 +227,85 @@ export class GameRenderer {
     const offsetX = (this.cssWidth - state.maze.width * scale) * 0.5;
     const offsetY = padTop + (availH - state.maze.height * scale) * 0.5;
 
+    this.ensureMazeCache(state.maze, scale);
+
+    // Subtle damped screen-shake (skipped in menu or when reduced motion is active)
+    let shakeX = 0;
+    let shakeY = 0;
+    if (
+      !state.menuBackdrop &&
+      state.screenShakeEnabled &&
+      !this.reducedMotion &&
+      state.shakeIntensity > 0.05
+    ) {
+      shakeX = Math.sin(state.clockSec * 92) * state.shakeIntensity;
+      shakeY = Math.cos(state.clockSec * 114) * state.shakeIntensity * 0.85;
+    }
+
     ctx.save();
-    ctx.translate(offsetX, offsetY);
+    ctx.translate(offsetX + shakeX, offsetY + shakeY);
     ctx.scale(scale, scale);
 
-    this.drawMazeFloor(ctx, state.maze);
+    // Cached floor layer
+    if (this.floorCanvas) {
+      const pad = this.cachePad;
+      ctx.drawImage(
+        this.floorCanvas,
+        -pad,
+        -pad,
+        state.maze.width + pad * 2,
+        state.maze.height + pad * 2
+      );
+    }
+
     this.drawScorches(ctx, state.scorches);
-    this.drawCrates(ctx, state.crates);
+    this.drawCrates(ctx, state.crates, state.clockSec);
     this.drawMines(ctx, state.mines);
     this.drawLaserPreviews(ctx, state.tanks, state.maze);
+    this.drawDeathRayTelegraphs(ctx, state.tanks, state.maze, state.clockSec);
+    this.drawRcRadioWaves(ctx, state.tanks, state.clockSec);
     this.drawTanks(ctx, state.tanks);
     this.drawBullets(ctx, state.bullets);
     this.drawFragBombs(ctx, state.fragBombs);
     this.drawMissiles(ctx, state.missiles);
-    this.drawMazeWalls(ctx, state.maze);
+
+    // Cached unified wall layer
+    if (this.wallCanvas) {
+      const pad = this.cachePad;
+      ctx.drawImage(
+        this.wallCanvas,
+        -pad,
+        -pad,
+        state.maze.width + pad * 2,
+        state.maze.height + pad * 2
+      );
+    }
+
     this.drawBeams(ctx, state.beams);
     this.drawParticles(ctx, state.particles);
+    if (!state.menuBackdrop) {
+      this.drawCallouts(ctx, state.callouts);
+      if (state.mouseReticle) {
+        this.drawMouseReticle(ctx, state.mouseReticle, state.maze);
+      }
+    }
 
     ctx.restore();
 
-    // Soft white veil in menu attract mode so menu text pops crisply
+    // Smooth round start fade-in
+    if (!state.menuBackdrop && !this.reducedMotion && state.roundFadeTimer > 0) {
+      const fadeAlpha = Math.min(1, state.roundFadeTimer / ROUND_FADE_IN_DURATION) * 0.55;
+      ctx.fillStyle = `rgba(255, 255, 255, ${fadeAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+    }
+
+    // Soft white veil in menu attract mode
     if (state.menuBackdrop) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
       ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
     }
 
-    // Subtle classic round-end banner ("DRAW!" / "+1")
+    // Clean classic round-end banner ("DRAW!" / "+1")
     if (!state.menuBackdrop && state.roundBanner && state.roundBannerAlpha > 0.01) {
       ctx.save();
       ctx.globalAlpha = state.roundBannerAlpha;
@@ -172,37 +326,6 @@ export class GameRenderer {
     return { offsetX, offsetY, scale };
   }
 
-  private drawMazeFloor(ctx: CanvasRenderingContext2D, maze: Maze): void {
-    const cs = maze.cellSize;
-    const wt = maze.wallThickness;
-    const halfWt = wt * 0.5;
-
-    // Slight 0.6px overlap eliminates Firefox subpixel seams between adjacent floor tiles
-    ctx.fillStyle = COLORS.mazeFloor;
-    for (let r = 0; r < maze.rows; r++) {
-      for (let c = 0; c < maze.cols; c++) {
-        if (!maze.cells[r]![c]!.active) continue;
-        ctx.fillRect(c * cs + halfWt - 0.6, r * cs + halfWt - 0.6, cs + 1.2, cs + 1.2);
-      }
-    }
-  }
-
-  private drawMazeWalls(ctx: CanvasRenderingContext2D, maze: Maze): void {
-    // Subtle crisp floor drop-shadow under walls
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
-    for (let i = 0; i < maze.walls.length; i++) {
-      const w = maze.walls[i]!;
-      ctx.fillRect(w.x + 2, w.y + 2.5, w.w, w.h);
-    }
-
-    // Crisp charcoal walls (#4d4d4d)
-    ctx.fillStyle = COLORS.mazeWall;
-    for (let i = 0; i < maze.walls.length; i++) {
-      const w = maze.walls[i]!;
-      ctx.fillRect(w.x, w.y, w.w, w.h);
-    }
-  }
-
   private drawScorches(ctx: CanvasRenderingContext2D, scorches: ScorchMark[]): void {
     for (let i = 0; i < scorches.length; i++) {
       const s = scorches[i]!;
@@ -220,36 +343,32 @@ export class GameRenderer {
     }
   }
 
-  private drawCrates(ctx: CanvasRenderingContext2D, crates: Crate[]): void {
+  private drawCrates(ctx: CanvasRenderingContext2D, crates: Crate[], clockSec: number): void {
     const half = CRATE_SIZE * 0.5;
     for (let i = 0; i < crates.length; i++) {
       const c = crates[i]!;
       const pop = Math.min(1, c.age / 0.18);
-      const scale = 0.65 + 0.35 * (1 - Math.pow(1 - pop, 3));
+      const pulse = 1 + Math.sin(clockSec * 3.4 + c.id) * 0.025;
+      const scale = (0.65 + 0.35 * (1 - Math.pow(1 - pop, 3))) * pulse;
 
       ctx.save();
       ctx.translate(c.x, c.y);
       ctx.scale(scale, scale);
 
-      // Ground shadow
       ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
       ctx.fillRect(-half + 2, -half + 2.5, CRATE_SIZE, CRATE_SIZE);
 
-      // Clean white/light-gray crate tile (classic Tank Trouble look!)
       ctx.fillStyle = COLORS.crateFill;
       ctx.fillRect(-half, -half, CRATE_SIZE, CRATE_SIZE);
 
-      // Inner bevel highlight
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(-half + 1.5, -half + 1.5, CRATE_SIZE - 3, CRATE_SIZE - 3);
 
-      // Crisp dark border
       ctx.strokeStyle = COLORS.crateBorder;
       ctx.lineWidth = 2;
       ctx.strokeRect(-half, -half, CRATE_SIZE, CRATE_SIZE);
 
-      // Weapon silhouette icon
       drawWeaponIcon(ctx, c.weapon, CRATE_SIZE * 0.72);
       ctx.restore();
     }
@@ -258,7 +377,6 @@ export class GameRenderer {
   private drawMines(ctx: CanvasRenderingContext2D, mines: LandMine[]): void {
     for (let i = 0; i < mines.length; i++) {
       const m = mines[i]!;
-      // Armed & untriggered Booby Trap is INVISIBLE (signature Tank Trouble mechanic!)
       if (m.armed && !m.triggered) continue;
 
       ctx.save();
@@ -268,13 +386,11 @@ export class GameRenderer {
         ? Math.floor(m.triggerTimer * 28) % 2 === 0
         : Math.floor(m.age * 10) % 2 === 0;
 
-      // Shadow
       ctx.fillStyle = 'rgba(0,0,0,0.18)';
       ctx.beginPath();
       ctx.arc(1.5, 2, 7.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Metallic casing
       ctx.fillStyle = '#3c3c3c';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.6;
@@ -283,13 +399,11 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Warning LED center
       ctx.fillStyle = blink ? '#ff2a2a' : '#7f1d1d';
       ctx.beginPath();
       ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Triggered warning ring
       if (m.triggered) {
         ctx.strokeStyle = 'rgba(255, 38, 38, 0.85)';
         ctx.lineWidth = 2;
@@ -342,6 +456,56 @@ export class GameRenderer {
     }
   }
 
+  private drawDeathRayTelegraphs(
+    ctx: CanvasRenderingContext2D,
+    tanks: Tank[],
+    maze: Maze,
+    clockSec: number
+  ): void {
+    for (let i = 0; i < tanks.length; i++) {
+      const tank = tanks[i]!;
+      if (!tank.alive || !tank.deathRayCharging) continue;
+
+      const frac = Math.min(1, tank.deathRayChargeTimer / DEATH_RAY_CHARGE_TIME);
+      const res = traceDeathRay(tank.x, tank.y, tank.angle, maze, tanks, tank.id);
+      const pulse = 0.65 + 0.35 * Math.sin(clockSec * 42);
+
+      ctx.save();
+      ctx.strokeStyle = COLORS.deathRayOuter;
+      ctx.globalAlpha = (0.22 + frac * 0.45) * pulse;
+      ctx.lineWidth = 1.5 + frac * 3;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(res.start.x, res.start.y);
+      ctx.lineTo(res.end.x, res.end.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawRcRadioWaves(
+    ctx: CanvasRenderingContext2D,
+    tanks: Tank[],
+    clockSec: number
+  ): void {
+    for (let i = 0; i < tanks.length; i++) {
+      const tank = tanks[i]!;
+      if (!tank.alive || tank.activeRcMissileId === null) continue;
+
+      ctx.save();
+      ctx.strokeStyle = tank.palette.body;
+      ctx.lineWidth = 1.6;
+      for (let ring = 0; ring < 2; ring++) {
+        const phase = (clockSec * 1.9 + ring * 0.5) % 1;
+        ctx.globalAlpha = (1 - phase) * 0.55;
+        ctx.beginPath();
+        ctx.arc(tank.x, tank.y, 16 + phase * 20, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   private drawTanks(ctx: CanvasRenderingContext2D, tanks: Tank[]): void {
     for (let i = 0; i < tanks.length; i++) {
       const tank = tanks[i]!;
@@ -376,13 +540,11 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(b.x, b.y);
 
-      // Shadow
       ctx.fillStyle = 'rgba(0,0,0,0.18)';
       ctx.beginPath();
       ctx.arc(1.5, 2, b.radius, 0, Math.PI * 2);
       ctx.fill();
 
-      // Heavy iron sphere
       ctx.fillStyle = '#222222';
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 1.6;
@@ -391,7 +553,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Blinking fuse indicator core
       ctx.fillStyle = blink ? '#ff3b30' : '#ff9500';
       ctx.beginPath();
       ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
@@ -408,8 +569,8 @@ export class GameRenderer {
       ctx.translate(m.x, m.y);
       ctx.rotate(m.angle);
 
-      // Flame jet at rear
-      const flameLen = 5 + Math.random() * 4;
+      // Deterministic flame flicker freezes cleanly when paused
+      const flameLen = 6.5 + Math.sin(m.age * 58 + m.id) * 2.4;
       ctx.fillStyle = '#ff9800';
       ctx.beginPath();
       ctx.moveTo(-7, -2.5);
@@ -418,7 +579,6 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Rocket fins
       ctx.fillStyle = m.kind === 'homing' && m.armed ? m.smokeColor : '#444444';
       ctx.beginPath();
       ctx.moveTo(-7, -5.5);
@@ -433,7 +593,6 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Fuselage
       ctx.fillStyle = '#f2f2f2';
       ctx.strokeStyle = '#222222';
       ctx.lineWidth = 1.4;
@@ -447,7 +606,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Warhead nose tip
       ctx.fillStyle = m.kind === 'rc' ? '#e53935' : m.armed ? m.smokeColor : '#666666';
       ctx.beginPath();
       ctx.moveTo(8.5, 0);
@@ -471,21 +629,18 @@ export class GameRenderer {
       ctx.lineJoin = 'round';
 
       if (b.kind === 'laser') {
-        // Outer red glow
         ctx.globalAlpha = t * 0.55;
         ctx.strokeStyle = '#ff2222';
         ctx.lineWidth = b.width * 2.4 * t + 2;
         tracePolyline(ctx, b.points);
         ctx.stroke();
 
-        // Crisp bright inner beam
         ctx.globalAlpha = Math.min(1, t * 1.4);
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = Math.max(1.5, b.width * 0.7 * t);
         tracePolyline(ctx, b.points);
         ctx.stroke();
       } else {
-        // Death Ray: massive cyan-white energy beam cutting through walls!
         ctx.globalAlpha = t * 0.45;
         ctx.strokeStyle = COLORS.deathRayOuter;
         ctx.lineWidth = b.width * 2.1 * t + 4;
@@ -504,7 +659,6 @@ export class GameRenderer {
         tracePolyline(ctx, b.points);
         ctx.stroke();
 
-        // Glowing wall-pierce rings
         ctx.fillStyle = '#ffffff';
         for (const pt of b.piercePoints) {
           ctx.globalAlpha = t;
@@ -560,9 +714,61 @@ export class GameRenderer {
       ctx.restore();
     }
   }
+
+  private drawCallouts(ctx: CanvasRenderingContext2D, callouts: FloatingCallout[]): void {
+    if (callouts.length === 0) return;
+    ctx.save();
+    ctx.font = '900 12px "Liberation Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < callouts.length; i++) {
+      const c = callouts[i]!;
+      const life = 1 - c.age / c.maxAge;
+      if (life <= 0) continue;
+      ctx.globalAlpha = Math.min(1, life * 1.6);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.strokeText(c.text, c.x, c.y);
+      ctx.fillStyle = c.color;
+      ctx.fillText(c.text, c.x, c.y);
+    }
+    ctx.restore();
+  }
+
+  private drawMouseReticle(
+    ctx: CanvasRenderingContext2D,
+    reticle: MouseReticleState,
+    maze: Maze
+  ): void {
+    if (
+      reticle.x < -12 ||
+      reticle.y < -12 ||
+      reticle.x > maze.width + 12 ||
+      reticle.y > maze.height + 12
+    ) {
+      return;
+    }
+    ctx.save();
+    ctx.translate(reticle.x, reticle.y);
+    ctx.strokeStyle = reticle.color;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+    ctx.moveTo(-11, 0);
+    ctx.lineTo(-4.5, 0);
+    ctx.moveTo(4.5, 0);
+    ctx.lineTo(11, 0);
+    ctx.moveTo(0, -11);
+    ctx.lineTo(0, -4.5);
+    ctx.moveTo(0, 4.5);
+    ctx.lineTo(0, 11);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
-function tracePolyline(ctx: CanvasRenderingContext2D, pts: Array<{ x: number; y: number }>): void {
+function tracePolyline(ctx: CanvasRenderingContext2D, pts: Vec2[]): void {
   ctx.beginPath();
   ctx.moveTo(pts[0]!.x, pts[0]!.y);
   for (let i = 1; i < pts.length; i++) {
@@ -571,8 +777,8 @@ function tracePolyline(ctx: CanvasRenderingContext2D, pts: Array<{ x: number; y:
 }
 
 /**
- * Draws a crisp top-down Tank Trouble Classic vector tank with treads, hull,
- * Laika robotic detailing, and custom weapon barrel attachments!
+ * Draws a crisp top-down vector tank with treads, hull, Laika cyber-detailing,
+ * and custom weapon barrel attachments.
  */
 export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void {
   const halfL = TANK_LENGTH * 0.5;
@@ -581,7 +787,7 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
   ctx.save();
   ctx.translate(tank.x, tank.y);
 
-  // Subtle drop shadow in world space
+  // Subtle ground drop shadow
   ctx.save();
   ctx.translate(2.2, 2.8);
   ctx.rotate(tank.angle);
@@ -591,7 +797,7 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
 
   ctx.rotate(tank.angle);
 
-  // Treads (top & bottom tracks with animated cleats)
+  // Treads
   const treadH = 5.5;
   ctx.fillStyle = tank.palette.tread;
   ctx.strokeStyle = '#1b1b1b';
@@ -623,7 +829,7 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
   ctx.lineWidth = 1.8;
   ctx.fillRect(-bodyL * 0.5, -bodyW * 0.5, bodyL, bodyW);
 
-  // Subtle top bevel highlight
+  // Top bevel highlight
   ctx.fillStyle = tank.palette.light;
   ctx.fillRect(-bodyL * 0.5 + 1.5, -bodyW * 0.5 + 1.5, bodyL - 3, 3.2);
 
@@ -631,11 +837,10 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
   ctx.fillStyle = tank.palette.dark;
   ctx.fillRect(-bodyL * 0.5 + 2.5, -bodyW * 0.5 + 4, 4.5, bodyW - 8);
 
-  // Laika's signature exposed cybernetic wiring hatch on rear chassis!
+  // Laika exposed wiring hatch on rear chassis
   if (tank.isLaika) {
     ctx.fillStyle = '#1b1e22';
     ctx.fillRect(-bodyL * 0.5 + 2, -5, 6.5, 10);
-    // Tiny red, blue & copper wires peeking out
     ctx.lineWidth = 1.2;
     ctx.strokeStyle = '#ff3b30';
     ctx.beginPath();
@@ -654,7 +859,6 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
     ctx.stroke();
   }
 
-  // Hull outline
   ctx.strokeStyle = '#1e1e1e';
   ctx.lineWidth = 1.8;
   ctx.strokeRect(-bodyL * 0.5, -bodyW * 0.5, bodyL, bodyW);
@@ -671,7 +875,6 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
     }
   }
 
-  // Barrel / Weapon attachment (drawn with recoil)
   drawTankBarrel(ctx, tank);
 
   // Turret cupola
@@ -683,14 +886,13 @@ export function drawTankEntity(ctx: CanvasRenderingContext2D, tank: Tank): void 
   ctx.fill();
   ctx.stroke();
 
-  // Inner cupola highlight ring
   ctx.strokeStyle = tank.palette.light;
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.arc(-1, -1, TANK_TURRET_RADIUS - 2.6, Math.PI * 0.9, Math.PI * 1.9);
   ctx.stroke();
 
-  // Laika's iconic glowing red eyes on turret front!
+  // Laika glowing red sensor eyes on turret front
   if (tank.isLaika) {
     ctx.fillStyle = '#18181b';
     ctx.fillRect(1.5, -5.2, 4.5, 10.4);
@@ -711,7 +913,6 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
 
   switch (tank.weapon) {
     case 'laser': {
-      // Sleek precision laser barrel with glowing red emitter tip
       ctx.fillStyle = '#3b3b3b';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.6;
@@ -724,13 +925,23 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
     }
 
     case 'gatling': {
-      // Rotating multi-barrel Gatling cluster
       const chargeFrac = tank.gatlingCharging
         ? Math.min(1, tank.gatlingChargeTimer / GATLING_CHARGE_TIME)
         : tank.gatlingFiring
           ? 1
           : 0;
       const wobble = Math.sin(tank.gatlingBarrelAngle) * 1.2;
+
+      if (chargeFrac > 0.05) {
+        ctx.save();
+        ctx.globalAlpha = chargeFrac * 0.45;
+        ctx.fillStyle = '#ff9800';
+        ctx.beginPath();
+        ctx.arc(TANK_BARREL_LENGTH - 3, 0, 5 + chargeFrac * 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       ctx.fillStyle = chargeFrac > 0.2 ? '#594230' : '#404040';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.4;
@@ -738,15 +949,28 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
         ctx.fillRect(4, oy + wobble * 0.25 - 1.3, TANK_BARREL_LENGTH - 3, 2.6);
         ctx.strokeRect(4, oy + wobble * 0.25 - 1.3, TANK_BARREL_LENGTH - 3, 2.6);
       }
-      // Barrel clamp band
       ctx.fillStyle = chargeFrac > 0.1 ? '#ff9800' : '#777777';
       ctx.fillRect(TANK_BARREL_LENGTH - 5, -5.2, 3.5, 10.4);
       ctx.strokeRect(TANK_BARREL_LENGTH - 5, -5.2, 3.5, 10.4);
       break;
     }
 
+    case 'shotgun': {
+      // Side-by-side double-barreled shotgun attachment
+      ctx.fillStyle = '#3b3b3b';
+      ctx.strokeStyle = '#1a1a1a';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(4, -5.2, TANK_BARREL_LENGTH - 4, 4.2);
+      ctx.strokeRect(4, -5.2, TANK_BARREL_LENGTH - 4, 4.2);
+      ctx.fillRect(4, 1.0, TANK_BARREL_LENGTH - 4, 4.2);
+      ctx.strokeRect(4, 1.0, TANK_BARREL_LENGTH - 4, 4.2);
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(9, -5.6, 4.5, 11.2);
+      ctx.strokeRect(9, -5.6, 4.5, 11.2);
+      break;
+    }
+
     case 'frag': {
-      // Wide heavy mortar cannon
       ctx.fillStyle = '#333333';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.6;
@@ -767,14 +991,12 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
 
     case 'rc_missile':
     case 'homing_missile': {
-      // Rocket rail with mounted miniature warhead
       ctx.fillStyle = '#555555';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.5;
       ctx.fillRect(3, -4.5, TANK_BARREL_LENGTH - 5, 9);
       ctx.strokeRect(3, -4.5, TANK_BARREL_LENGTH - 5, 9);
 
-      // Mounted missile nose sticking out
       ctx.fillStyle = '#f4f4f4';
       ctx.beginPath();
       ctx.moveTo(TANK_BARREL_LENGTH + 4, 0);
@@ -792,7 +1014,6 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
     }
 
     case 'death_ray': {
-      // Twin-pronged sci-fi Death Ray emitter
       const chargeFrac = tank.deathRayCharging
         ? Math.min(1, tank.deathRayChargeTimer / DEATH_RAY_CHARGE_TIME)
         : 0;
@@ -804,7 +1025,6 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
       ctx.fillRect(4, 2.5, TANK_BARREL_LENGTH - 2, 3);
       ctx.strokeRect(4, 2.5, TANK_BARREL_LENGTH - 2, 3);
 
-      // Glowing plasma core between prongs
       const orbR = 2.6 + chargeFrac * 4.5;
       ctx.fillStyle = chargeFrac > 0 ? '#67e8f9' : '#22d3ee';
       ctx.beginPath();
@@ -820,7 +1040,6 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
     }
 
     default: {
-      // Classic Tank Trouble standard barrel
       ctx.fillStyle = tank.palette.body;
       ctx.strokeStyle = '#1e1e1e';
       ctx.lineWidth = 1.7;
@@ -834,8 +1053,7 @@ function drawTankBarrel(ctx: CanvasRenderingContext2D, tank: Tank): void {
 }
 
 /**
- * Draws crisp black vector silhouettes for each of the 7 Classic weapons
- * (used inside ground pickup crates AND in the Settings weapon toggle cards!).
+ * Draws crisp vector silhouettes for all 8 classic power-up weapons.
  */
 export function drawWeaponIcon(
   ctx: CanvasRenderingContext2D,
@@ -851,7 +1069,6 @@ export function drawWeaponIcon(
 
   switch (weapon) {
     case 'laser': {
-      // Classic bouncing laser ray icon (zigzag beam with dot)
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(-r * 0.85, r * 0.7);
@@ -866,7 +1083,6 @@ export function drawWeaponIcon(
     }
 
     case 'gatling': {
-      // 3-barrel rotary cluster + pellets
       ctx.lineWidth = 2.1;
       for (const y of [-4.5, 0, 4.5]) {
         ctx.beginPath();
@@ -887,8 +1103,26 @@ export function drawWeaponIcon(
       break;
     }
 
+    case 'shotgun': {
+      // Twin short barrels + wide 5-pellet spread fan
+      ctx.fillRect(-r * 0.85, -4.2, r * 0.85, 3.2);
+      ctx.fillRect(-r * 0.85, 1.0, r * 0.85, 3.2);
+      const pts: Array<[number, number]> = [
+        [r * 0.35, -5.5],
+        [r * 0.78, -3.5],
+        [r * 0.45, 0],
+        [r * 0.78, 3.5],
+        [r * 0.35, 5.5],
+      ];
+      for (const [px, py] of pts) {
+        ctx.beginPath();
+        ctx.arc(px, py, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
     case 'frag': {
-      // Classic round bomb with spark fuse
       ctx.beginPath();
       ctx.arc(-1, 2, r * 0.58, 0, Math.PI * 2);
       ctx.fill();
@@ -905,7 +1139,6 @@ export function drawWeaponIcon(
     }
 
     case 'rc_missile': {
-      // Angled rocket + radio waves
       ctx.rotate(-Math.PI * 0.25);
       ctx.beginPath();
       ctx.moveTo(r * 0.85, 0);
@@ -926,7 +1159,6 @@ export function drawWeaponIcon(
     }
 
     case 'homing_missile': {
-      // Target crosshair + missile silhouette
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
@@ -949,7 +1181,6 @@ export function drawWeaponIcon(
     }
 
     case 'death_ray': {
-      // Piercing beam cutting straight through a vertical wall bar
       ctx.fillStyle = '#777777';
       ctx.fillRect(-1.5, -r * 0.85, 3, r * 1.7);
       ctx.fillStyle = '#0891b2';
@@ -960,7 +1191,6 @@ export function drawWeaponIcon(
     }
 
     case 'booby_trap': {
-      // Classic spiky mine / skull-dot trap
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.48, 0, Math.PI * 2);
       ctx.fill();
@@ -984,8 +1214,7 @@ export function drawWeaponIcon(
 }
 
 /**
- * Renders a standalone miniature vector tank onto a small UI canvas (scorebar & menu buttons)
- * so HUD & menu artwork matches the in-game tanks pixel-for-pixel!
+ * Renders a standalone miniature vector tank onto a small UI canvas (scorebar & menu buttons).
  */
 export function renderTankPreviewCanvas(
   canvas: HTMLCanvasElement,
@@ -1043,6 +1272,13 @@ export function renderTankPreviewCanvas(
     recoil: 0,
     score: 0,
     scoreFlashTimer: 0,
+    stats: {
+      shotsFired: 0,
+      kills: 0,
+      selfKills: 0,
+      deaths: 0,
+      cratesPickedUp: 0,
+    },
   };
 
   drawTankEntity(ctx, dummyTank);

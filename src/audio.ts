@@ -1,31 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Pure Web Audio API procedural sound synthesizer (zero external audio assets).
+// Pure Web Audio API procedural sound synthesizer with master limiter & cancellable charges.
 
 export interface SoundSink {
   playCannonFire(): void;
+  playShotgunFire(): void;
   playBounce(soft?: boolean): void;
   playTankExplosion(): void;
   playPickup(): void;
   playLaserFire(): void;
-  playGatlingCharge(): void;
+  playGatlingCharge(tankId: number): void;
   playGatlingShot(): void;
   playFragLaunch(): void;
   playFragExplode(): void;
   playMissileLaunch(): void;
   playHomingLock(): void;
-  playDeathRayCharge(): void;
+  playDeathRayCharge(tankId: number): void;
   playDeathRayBlast(): void;
   playMinePlace(): void;
   playMineTrigger(): void;
   playRoundWin(): void;
   playRoundDraw(): void;
+  playMatchWin(): void;
   playUiClick(): void;
+  stopTankCharge(tankId: number): void;
+  cancelAllCharges(): void;
 }
 
 const noop = (): void => {};
 
 export const NOOP_SOUND: SoundSink = {
   playCannonFire: noop,
+  playShotgunFire: noop,
   playBounce: noop,
   playTankExplosion: noop,
   playPickup: noop,
@@ -42,13 +47,23 @@ export const NOOP_SOUND: SoundSink = {
   playMineTrigger: noop,
   playRoundWin: noop,
   playRoundDraw: noop,
+  playMatchWin: noop,
   playUiClick: noop,
+  stopTankCharge: noop,
+  cancelAllCharges: noop,
 };
+
+interface ActiveCharge {
+  osc: OscillatorNode;
+  gain: GainNode;
+}
 
 export class SoundEngine implements SoundSink {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private activeCharges = new Map<number, ActiveCharge>();
   private muted = false;
   private volume = 0.75;
   private lastBounceTime = 0;
@@ -62,18 +77,29 @@ export class SoundEngine implements SoundSink {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
-      this.masterGain.connect(this.ctx.destination);
+
+      // Soft master limiter prevents clipping during multi-explosion / Gatling / Frag storms
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -10;
+      this.compressor.knee.value = 12;
+      this.compressor.ratio.value = 8;
+      this.compressor.attack.value = 0.003;
+      this.compressor.release.value = 0.12;
+
+      this.masterGain.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {
-        /* ignore autoplay policy error until next gesture */
+        /* ignore autoplay policy error until next user gesture */
       });
     }
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) this.cancelAllCharges();
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
         this.muted ? 0 : this.volume,
@@ -91,6 +117,37 @@ export class SoundEngine implements SoundSink {
         this.ctx.currentTime,
         0.01
       );
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    if (paused) {
+      this.cancelAllCharges();
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
+  public stopTankCharge(tankId: number): void {
+    const active = this.activeCharges.get(tankId);
+    if (!active || !this.ctx) return;
+    this.activeCharges.delete(tankId);
+    const now = this.ctx.currentTime;
+    try {
+      active.gain.gain.cancelScheduledValues(now);
+      active.gain.gain.setTargetAtTime(0.0001, now, 0.012);
+      active.osc.stop(now + 0.05);
+    } catch {
+      /* oscillator may already have stopped */
+    }
+  }
+
+  public cancelAllCharges(): void {
+    for (const id of [...this.activeCharges.keys()]) {
+      this.stopTankCharge(id);
     }
   }
 
@@ -118,7 +175,6 @@ export class SoundEngine implements SoundSink {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    // Low-mid punch oscillator
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
@@ -131,15 +187,33 @@ export class SoundEngine implements SoundSink {
     osc.start(now);
     osc.stop(now + 0.11);
 
-    // Crisp noise transient
     this.playFilteredNoise(0.065, 1100, 'bandpass', 0.22);
+  }
+
+  /** Punchy double-barrel shotgun blast */
+  public playShotgunFire(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.16);
+    gain.gain.setValueAtTime(0.36, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.19);
+
+    this.playFilteredNoise(0.18, 1650, 'lowpass', 0.4);
   }
 
   /** Crisp ricochet tick off maze wall */
   public playBounce(soft = false): void {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
-    // Slight throttle to avoid clipping during Gatling or Frag shrapnel storms
     if (now - this.lastBounceTime < 0.025) return;
     this.lastBounceTime = now;
 
@@ -160,12 +234,11 @@ export class SoundEngine implements SoundSink {
     osc.stop(now + 0.05);
   }
 
-  /** Classic booming Tank Trouble tank destruction */
+  /** Booming tank destruction */
   public playTankExplosion(): void {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    // Sub-bass impact drop
     const osc = this.ctx.createOscillator();
     const oscGain = this.ctx.createGain();
     osc.type = 'sawtooth';
@@ -178,7 +251,6 @@ export class SoundEngine implements SoundSink {
     osc.start(now);
     osc.stop(now + 0.48);
 
-    // Filtered noise roar
     if (this.noiseBuffer) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -245,9 +317,10 @@ export class SoundEngine implements SoundSink {
     osc.stop(now + 0.27);
   }
 
-  /** Gatling spin-up charge sound */
-  public playGatlingCharge(): void {
+  /** Cancellable Gatling spin-up charge sound */
+  public playGatlingCharge(tankId: number): void {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
+    this.stopTankCharge(tankId);
     const now = this.ctx.currentTime;
 
     const osc = this.ctx.createOscillator();
@@ -266,6 +339,12 @@ export class SoundEngine implements SoundSink {
     osc.connect(lpf);
     lpf.connect(g);
     g.connect(this.masterGain);
+    this.activeCharges.set(tankId, { osc, gain: g });
+    osc.onended = () => {
+      if (this.activeCharges.get(tankId)?.osc === osc) {
+        this.activeCharges.delete(tankId);
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.85);
   }
@@ -362,9 +441,10 @@ export class SoundEngine implements SoundSink {
     });
   }
 
-  /** Death Ray rising energy charge */
-  public playDeathRayCharge(): void {
+  /** Cancellable Death Ray rising energy charge */
+  public playDeathRayCharge(tankId: number): void {
     if (!this.ready() || !this.ctx || !this.masterGain) return;
+    this.stopTankCharge(tankId);
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -376,6 +456,12 @@ export class SoundEngine implements SoundSink {
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
     osc.connect(g);
     g.connect(this.masterGain);
+    this.activeCharges.set(tankId, { osc, gain: g });
+    osc.onended = () => {
+      if (this.activeCharges.get(tankId)?.osc === osc) {
+        this.activeCharges.delete(tankId);
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.5);
   }
@@ -462,6 +548,28 @@ export class SoundEngine implements SoundSink {
       g.connect(this.masterGain);
       osc.start(t);
       osc.stop(t + 0.24);
+    });
+  }
+
+  /** Match victory fanfare */
+  public playMatchWin(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + i * 0.095;
+      const dur = i === notes.length - 1 ? 0.42 : 0.16;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.03);
     });
   }
 

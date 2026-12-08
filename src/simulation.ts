@@ -8,11 +8,14 @@ import {
   CRATE_INITIAL_SPAWN_MIN,
   CRATE_SPAWN_MAX,
   CRATE_SPAWN_MIN,
-  PALETTE_BLUE,
+  MAX_STANDARD_BULLETS,
   PALETTE_GREEN,
   PALETTE_LAIKA,
   PALETTE_RED,
+  ROUND_FADE_IN_DURATION,
   ROUND_OVER_DELAY,
+  TANK_PALETTES,
+  createDefaultSettings,
 } from './constants';
 import { generateMaze, pickTankSpawns } from './maze';
 import { resolveTankPairs, updateTankMovement } from './physics';
@@ -21,6 +24,7 @@ import type {
   BeamEffect,
   Bullet,
   Crate,
+  FloatingCallout,
   FragBomb,
   GameMode,
   GameScreen,
@@ -37,32 +41,12 @@ import type {
 } from './types';
 import {
   type WorldContext,
+  pushCallout,
   spawnTankExplosion,
   trySpawnCrate,
   updateProjectilesAndEntities,
   updateTankWeapons,
 } from './weapons';
-
-export interface SimulationState {
-  screen: GameScreen;
-  mode: GameMode;
-  roundNumber: number;
-  roundPhase: RoundPhase;
-  roundOverTimer: number;
-  maze: Maze;
-  tanks: Tank[];
-  bullets: Bullet[];
-  fragBombs: FragBomb[];
-  missiles: Missile[];
-  mines: LandMine[];
-  beams: BeamEffect[];
-  crates: Crate[];
-  particles: Particle[];
-  scorches: ScorchMark[];
-  roundBanner: string | null;
-  roundBannerColor: string;
-  roundBannerAlpha: number;
-}
 
 export class GameSimulation {
   public screen: GameScreen = 'menu';
@@ -70,6 +54,7 @@ export class GameSimulation {
   public roundNumber = 1;
   public roundPhase: RoundPhase = 'active';
   public roundOverTimer = 0;
+  public matchWinnerId: number | null = null;
 
   public maze: Maze;
   public tanks: Tank[] = [];
@@ -81,10 +66,13 @@ export class GameSimulation {
   public crates: Crate[] = [];
   public particles: Particle[] = [];
   public scorches: ScorchMark[] = [];
+  public callouts: FloatingCallout[] = [];
 
   public roundBanner: string | null = null;
   public roundBannerColor = '#222222';
   public roundBannerAlpha = 0;
+  public roundFadeTimer = 0;
+  public shakeIntensity = 0;
   public hudDirty = true;
 
   private ai = new LaikaAI();
@@ -98,16 +86,20 @@ export class GameSimulation {
     this.setupMenuAttractDemo();
   }
 
-  public startMatch(mode: GameMode): void {
+  public startMatch(mode: GameMode, settings: GameSettings = createDefaultSettings()): void {
+    this.sound.cancelAllCharges();
     this.mode = mode;
     this.screen = 'playing';
     this.roundNumber = 1;
-    this.createMatchTanks(mode);
+    this.matchWinnerId = null;
+    this.createMatchTanks(mode, settings);
     this.startNewRound();
   }
 
   public setupMenuAttractDemo(): void {
+    this.sound.cancelAllCharges();
     this.screen = 'menu';
+    this.matchWinnerId = null;
     this.tanks = [
       this.makeTank(1, 'Red', PALETTE_RED, true, false),
       this.makeTank(2, 'Green', PALETTE_GREEN, true, false),
@@ -116,16 +108,36 @@ export class GameSimulation {
     this.startNewRound();
   }
 
+  public applyTankColors(settings: GameSettings): void {
+    if (this.screen !== 'playing') return;
+    const p1 = this.tanks[0];
+    if (p1 && !p1.isAI) p1.palette = TANK_PALETTES[settings.p1Color];
+    const p2 = this.tanks[1];
+    if (p2 && !p2.isAI) p2.palette = TANK_PALETTES[settings.p2Color];
+    const p3 = this.tanks[2];
+    if (p3 && !p3.isAI) p3.palette = TANK_PALETTES[settings.p3Color];
+    this.hudDirty = true;
+  }
+
   public resetScores(): void {
     for (const t of this.tanks) {
       t.score = 0;
       t.scoreFlashTimer = 0;
+      t.stats = {
+        shotsFired: 0,
+        kills: 0,
+        selfKills: 0,
+        deaths: 0,
+        cratesPickedUp: 0,
+      };
     }
     this.roundNumber = 1;
+    this.matchWinnerId = null;
     this.startNewRound();
   }
 
   public startNewRound(): void {
+    this.sound.cancelAllCharges();
     this.maze = generateMaze(this.tanks.length);
     const spawns = pickTankSpawns(this.maze, this.tanks.length);
 
@@ -137,6 +149,7 @@ export class GameSimulation {
     this.crates = [];
     this.particles = [];
     this.scorches = [];
+    this.callouts = [];
     this.ai.reset();
 
     for (let i = 0; i < this.tanks.length; i++) {
@@ -168,10 +181,21 @@ export class GameSimulation {
     this.roundOverTimer = 0;
     this.roundBanner = null;
     this.roundBannerAlpha = 0;
+    this.roundFadeTimer = ROUND_FADE_IN_DURATION;
+    this.shakeIntensity = 0;
     this.crateSpawnTimer =
       CRATE_INITIAL_SPAWN_MIN +
       random() * (CRATE_INITIAL_SPAWN_MAX - CRATE_INITIAL_SPAWN_MIN);
     this.hudDirty = true;
+  }
+
+  public getRemainingStandardAmmo(tankId: number): number {
+    let active = 0;
+    for (let i = 0; i < this.bullets.length; i++) {
+      const b = this.bullets[i]!;
+      if (b.ownerId === tankId && b.countsTowardCap) active++;
+    }
+    return Math.max(0, MAX_STANDARD_BULLETS - active);
   }
 
   public createWorldContext(): WorldContext {
@@ -186,13 +210,20 @@ export class GameSimulation {
       crates: this.crates,
       particles: this.particles,
       scorches: this.scorches,
+      callouts: this.callouts,
       sound: this.screen === 'playing' ? this.sound : NOOP_SOUND,
       nextEntityId: () => this.entityIdCounter++,
-      killTank: (tank: Tank) => this.killTank(tank),
+      killTank: (tank: Tank, killerOwnerId: number | null) =>
+        this.killTank(tank, killerOwnerId),
+      addShake: (amount: number) => {
+        if (this.screen === 'playing') {
+          this.shakeIntensity = Math.min(7, Math.max(this.shakeIntensity, amount));
+        }
+      },
     };
   }
 
-  public killTank(tank: Tank): void {
+  public killTank(tank: Tank, killerOwnerId: number | null = null): void {
     if (!tank.alive) return;
     tank.alive = false;
     tank.gatlingCharging = false;
@@ -200,9 +231,25 @@ export class GameSimulation {
     tank.deathRayCharging = false;
     tank.activeRcMissileId = null;
     tank.activeFragId = null;
+    tank.stats.deaths++;
+
+    this.sound.stopTankCharge(tank.id);
+
+    if (killerOwnerId !== null) {
+      if (killerOwnerId === tank.id) {
+        tank.stats.selfKills++;
+        if (this.screen === 'playing') {
+          pushCallout(this.callouts, tank.x, tank.y - 16, 'SELF-KO!', tank.palette.body);
+        }
+      } else {
+        const killer = this.tanks.find((t) => t.id === killerOwnerId);
+        if (killer) killer.stats.kills++;
+      }
+    }
 
     const world = this.createWorldContext();
     spawnTankExplosion(tank, world);
+    world.addShake(4.8);
     if (this.screen === 'playing') {
       this.sound.playTankExplosion();
     }
@@ -226,8 +273,18 @@ export class GameSimulation {
     settings: GameSettings,
     readHumanInput: (playerIndex: number) => PlayerInputState
   ): void {
+    if (this.roundPhase === 'match_over') return;
+
+    if (this.roundFadeTimer > 0) {
+      this.roundFadeTimer = Math.max(0, this.roundFadeTimer - dt);
+    }
+    if (this.shakeIntensity > 0) {
+      this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 22);
+    }
+
     const world = this.createWorldContext();
     const inputsByTankId = new Map<number, PlayerInputState>();
+    const prevBulletCount = this.bullets.length;
 
     for (let i = 0; i < this.tanks.length; i++) {
       const tank = this.tanks[i]!;
@@ -244,7 +301,9 @@ export class GameSimulation {
             this.bullets,
             this.fragBombs,
             this.missiles,
+            this.mines,
             this.crates,
+            this.screen === 'menu' ? 'classic' : settings.aiDifficulty,
             dt
           )
         : readHumanInput(i);
@@ -264,7 +323,7 @@ export class GameSimulation {
 
     const prevCrateCount = this.crates.length;
     updateProjectilesAndEntities(world, inputsByTankId, dt);
-    if (this.crates.length !== prevCrateCount) {
+    if (this.crates.length !== prevCrateCount || this.bullets.length !== prevBulletCount) {
       this.hudDirty = true;
     }
 
@@ -296,15 +355,32 @@ export class GameSimulation {
 
       if (this.roundOverTimer <= 0) {
         const alive = this.tanks.filter((t) => t.alive);
+        let winner: Tank | null = null;
         if (alive.length === 1) {
-          const winner = alive[0]!;
+          winner = alive[0]!;
           winner.score++;
           winner.scoreFlashTimer = 0.9;
-          if (this.screen === 'playing') {
-            this.sound.playRoundWin();
-          }
-        } else if (this.screen === 'playing') {
-          this.sound.playRoundDraw();
+        }
+
+        // Check if First-to-N Match Target has been reached (only during live matches)
+        if (
+          this.screen === 'playing' &&
+          winner &&
+          settings.matchLimit > 0 &&
+          winner.score >= settings.matchLimit
+        ) {
+          this.matchWinnerId = winner.id;
+          this.roundPhase = 'match_over';
+          this.roundBanner = null;
+          this.roundBannerAlpha = 0;
+          this.sound.playMatchWin();
+          this.hudDirty = true;
+          return;
+        }
+
+        if (this.screen === 'playing') {
+          if (winner) this.sound.playRoundWin();
+          else this.sound.playRoundDraw();
         }
         this.roundNumber++;
         this.startNewRound();
@@ -312,22 +388,26 @@ export class GameSimulation {
     }
   }
 
-  private createMatchTanks(mode: GameMode): void {
+  private createMatchTanks(mode: GameMode, settings: GameSettings): void {
+    const p1Pal = TANK_PALETTES[settings.p1Color];
+    const p2Pal = TANK_PALETTES[settings.p2Color];
+    const p3Pal = TANK_PALETTES[settings.p3Color];
+
     if (mode === '1p') {
       this.tanks = [
-        this.makeTank(1, 'PLAYER 1', PALETTE_RED, false, false),
+        this.makeTank(1, 'PLAYER 1', p1Pal, false, false),
         this.makeTank(2, 'LAIKA', PALETTE_LAIKA, true, true),
       ];
     } else if (mode === '2p') {
       this.tanks = [
-        this.makeTank(1, 'PLAYER 1', PALETTE_RED, false, false),
-        this.makeTank(2, 'PLAYER 2', PALETTE_GREEN, false, false),
+        this.makeTank(1, 'PLAYER 1', p1Pal, false, false),
+        this.makeTank(2, 'PLAYER 2', p2Pal, false, false),
       ];
     } else {
       this.tanks = [
-        this.makeTank(1, 'PLAYER 1', PALETTE_RED, false, false),
-        this.makeTank(2, 'PLAYER 2', PALETTE_GREEN, false, false),
-        this.makeTank(3, 'PLAYER 3', PALETTE_BLUE, false, false),
+        this.makeTank(1, 'PLAYER 1', p1Pal, false, false),
+        this.makeTank(2, 'PLAYER 2', p2Pal, false, false),
+        this.makeTank(3, 'PLAYER 3', p3Pal, false, false),
       ];
     }
   }
@@ -369,6 +449,13 @@ export class GameSimulation {
       recoil: 0,
       score: 0,
       scoreFlashTimer: 0,
+      stats: {
+        shotsFired: 0,
+        kills: 0,
+        selfKills: 0,
+        deaths: 0,
+        cratesPickedUp: 0,
+      },
     };
   }
 }

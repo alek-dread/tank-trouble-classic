@@ -5,7 +5,21 @@ export type GameMode = '1p' | '2p' | '3p';
 
 export type GameScreen = 'menu' | 'playing';
 
-export type RoundPhase = 'active' | 'round_over';
+export type RoundPhase = 'active' | 'round_over' | 'match_over';
+
+export type AiDifficulty = 'normal' | 'classic' | 'ace';
+
+export type MatchLimit = 0 | 5 | 10 | 20;
+
+export type TankColorId =
+  | 'red'
+  | 'green'
+  | 'blue'
+  | 'yellow'
+  | 'purple'
+  | 'orange'
+  | 'teal'
+  | 'pink';
 
 export type WeaponType =
   | 'standard'
@@ -15,7 +29,8 @@ export type WeaponType =
   | 'rc_missile'
   | 'homing_missile'
   | 'death_ray'
-  | 'booby_trap';
+  | 'booby_trap'
+  | 'shotgun';
 
 export type SpecialWeaponType = Exclude<WeaponType, 'standard'>;
 
@@ -48,6 +63,12 @@ export interface GameSettings {
   laikaLaserOnly: boolean;
   /** Player 3 steers with the mouse; false = Numpad 8/4/5/6 + 0. */
   p3MouseControl: boolean;
+  aiDifficulty: AiDifficulty;
+  matchLimit: MatchLimit;
+  screenShake: boolean;
+  p1Color: TankColorId;
+  p2Color: TankColorId;
+  p3Color: TankColorId;
   enabledWeapons: Record<SpecialWeaponType, boolean>;
   p1Keys: KeyBinding;
   p2Keys: KeyBinding;
@@ -86,6 +107,14 @@ export interface Maze {
   activeCells: Array<{ col: number; row: number }>;
 }
 
+export interface TankStats {
+  shotsFired: number;
+  kills: number;
+  selfKills: number;
+  deaths: number;
+  cratesPickedUp: number;
+}
+
 export interface Tank {
   id: number;
   name: string;
@@ -122,10 +151,11 @@ export interface Tank {
   activeFragId: number | null;
   activeRcMissileId: number | null;
 
-  // Visual recoil
+  // Visual recoil & score
   recoil: number;
   score: number;
   scoreFlashTimer: number;
+  stats: TankStats;
 }
 
 export interface Bullet {
@@ -139,7 +169,7 @@ export interface Bullet {
   age: number;
   maxAge: number;
   bounces: number;
-  kind: 'standard' | 'gatling' | 'shrapnel';
+  kind: 'standard' | 'gatling' | 'shrapnel' | 'shotgun';
   color: string;
   /** Counts toward the owner's 5-bullet standard cap */
   countsTowardCap: boolean;
@@ -235,6 +265,15 @@ export interface ScorchMark {
   alpha: number;
 }
 
+export interface FloatingCallout {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  age: number;
+  maxAge: number;
+}
+
 export interface PlayerInputState {
   forward: boolean;
   backward: boolean;
@@ -261,4 +300,9 @@ export interface PierceRayResult {
   end: Vec2;
   piercePoints: Vec2[];
   hitTankIds: number[];
+}
+
+export interface ProjectileStepResult {
+  bounces: number;
+  trail: Vec2[];
 }
